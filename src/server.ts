@@ -15,6 +15,14 @@ import { identificarCasosOrgaosCompetentes, gerarHtmlNotificacaoConselhoTutelar 
 import { consolidateMetrics } from "./consolidate.js";
 import { gerarBilhetes, resumoCadastros } from "./cadastro/cli.js";
 import { ErroConfiguracao, lerConfiguracoes, salvarConfiguracoes } from "./configuracoes.js";
+import {
+  ErroAcaoSistema,
+  agendarTarefaDiaria,
+  consultarAgendamentoDiario,
+  iniciarLoginPowerBi,
+  obterEstadoLoginPowerBi,
+  removerAgendamentoDiario
+} from "./acoes-sistema.js";
 
 const PORTA = Number(process.env.PORT || 3000);
 
@@ -146,6 +154,69 @@ const server = http.createServer(async (req, res) => {
         return responderJson(res, 200, { sucesso: true, ...r });
       } catch (err) {
         if (err instanceof ErroConfiguracao) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
+    // Ações deste computador (login institucional do Power BI e agendamento no Windows):
+    // também restritas ao próprio computador (loopback + cabeçalho do painel).
+    if (pathname === "/api/sistema/estado" && method === "GET") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      return responderJson(res, 200, {
+        loginPowerBi: obterEstadoLoginPowerBi(),
+        agendamento: await consultarAgendamentoDiario()
+      });
+    }
+
+    if (pathname === "/api/sistema/login-powerbi" && method === "POST") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        const loginPowerBi = await iniciarLoginPowerBi(process.cwd());
+        return responderJson(res, 200, { sucesso: true, loginPowerBi });
+      } catch (err) {
+        if (err instanceof ErroAcaoSistema) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
+    if (pathname === "/api/sistema/agendamento" && method === "POST") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+          return responderJson(res, 415, { erro: "Formato não suportado." });
+        }
+        const corpo = (await lerCorpoLimitado(req)) as Record<string, unknown>;
+        const agendamento = await agendarTarefaDiaria(corpo.horario, process.cwd());
+        console.log(`[AGENDAMENTO] Tarefa ${agendamento.tarefa} agendada para as ${agendamento.horario}.`);
+        return responderJson(res, 200, {
+          sucesso: true,
+          agendamento,
+          mensagem: `Coleta diária agendada para as ${agendamento.horario}!`
+        });
+      } catch (err) {
+        if (err instanceof ErroAcaoSistema || err instanceof ErroConfiguracao) {
+          return responderJson(res, 400, { erro: err.message });
+        }
+        throw err;
+      }
+    }
+
+    if (pathname === "/api/sistema/agendamento/remover" && method === "POST") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        const r = await removerAgendamentoDiario();
+        console.log(`[AGENDAMENTO] Tarefa ${r.tarefa} ${r.removido ? "removida" : "nao existia"}.`);
+        return responderJson(res, 200, {
+          sucesso: true,
+          ...r,
+          mensagem: r.removido ? "Coleta diária automática desativada." : "Nenhuma tarefa agendada estava ativa."
+        });
+      } catch (err) {
+        if (err instanceof ErroAcaoSistema) return responderJson(res, 400, { erro: err.message });
         throw err;
       }
     }
@@ -592,10 +663,11 @@ function gerarHtmlDashboard(): string {
           <h2 style="font-size: 16px;">Operações Rápidas da Secretaria</h2>
           <p style="font-size: 13px; color: var(--text-muted);">Execute as rotinas sem precisar abrir comandos no terminal.</p>
         </div>
-        <div style="display: flex; gap: 10px;">
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
           <button class="btn btn-outline" onclick="recarregarPrevia()">🔄 Atualizar Prévia</button>
           <button class="btn btn-primary" onclick="abrirModalDisparo()">🚀 Disparar Mensagens aos Pais</button>
           <a class="btn btn-outline" href="/conselho-tutelar" target="_blank">📋 Emitir Ficha do Conselho Tutelar</a>
+          <button class="btn btn-outline" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
         </div>
       </div>
     </section>
@@ -857,6 +929,31 @@ function gerarHtmlDashboard(): string {
           <h3>Situação deste computador</h3>
           <p>Só consulta. Senhas e tokens continuam no arquivo .env e nunca aparecem aqui.</p>
           <ul class="situacao-lista" id="cfgSituacao"><li>Carregando...</li></ul>
+
+          <h3 style="margin-top: 22px;">Ações deste computador</h3>
+          <p>Substituem os antigos atalhos separados — funcionam apenas no computador do CostaPresença.</p>
+
+          <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
+            <label>Sessão institucional do Power BI</label>
+            <small style="display: block; margin-bottom: 10px; color: var(--text-muted);">
+              Abre o Microsoft Edge em <code>app.powerbi.com</code> para fazer login e MFA. Quando o Power BI carregar, basta fechar a janela do Edge.
+            </small>
+            <button class="btn btn-primary" id="btnLoginPowerBi" type="button" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
+            <div id="statusLoginPowerBi" style="margin-top: 8px; font-size: 12.5px; color: #334155;"></div>
+          </div>
+
+          <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
+            <label for="cfgHorarioColeta">Coleta diária automática no Windows</label>
+            <small id="statusAgendamento" style="display: block; margin-bottom: 10px; color: var(--text-muted);">Verificando agendamento...</small>
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <input id="cfgHorarioColeta" type="time" value="17:30" style="width: 120px;">
+              <button class="btn btn-primary" id="btnAgendarColeta" type="button" onclick="agendarColetaDiaria()">⏰ Agendar coleta diária</button>
+              <button class="btn btn-outline" id="btnRemoverAgendamento" type="button" onclick="desativarAgendamentoDiario()" style="display: none;">Desativar</button>
+            </div>
+            <small style="display: block; margin-top: 8px; color: var(--text-muted);">
+              Cria a tarefa diária no Windows para coletar e gerar a prévia sozinho (não envia mensagens automaticamente). O PC precisa estar ligado e logado no horário.
+            </small>
+          </div>
         </div>
       </div>
     </section>
@@ -970,15 +1067,191 @@ function gerarHtmlDashboard(): string {
         const s = r.situacao;
         const ul = document.getElementById("cfgSituacao");
         ul.innerHTML = "";
-        ul.appendChild(itemSituacao(s.loginPowerBi, s.loginPowerBi ? "Login do Power BI feito neste computador" : "Falta o login do Power BI: dê dois cliques em “Entrar no Power BI.bat”"));
+        ul.appendChild(itemSituacao(s.loginPowerBi, s.loginPowerBi ? "Login do Power BI feito neste computador" : "Falta o login do Power BI: clique em “Entrar no Power BI” abaixo"));
         ul.appendChild(itemSituacao(s.arquivos.env, s.arquivos.env ? "Arquivo .env encontrado" : "Arquivo .env não encontrado"));
         for (const [nome, ok] of Object.entries(s.segredos)) ul.appendChild(itemSituacao(ok, nome + (ok ? " preenchido" : " vazio no .env")));
         ul.appendChild(itemSituacao(s.ngrok, s.ngrok ? "ngrok encontrado (o bot recebe mensagens)" : "ngrok não encontrado: só é preciso no computador que roda o bot"));
         if (v.avisos.canal === "whatsapp-cloud" && !Object.values(s.segredos).every(Boolean)) {
           ul.appendChild(itemSituacao(false, "O canal WhatsApp está escolhido, mas falta preencher variáveis no .env"));
         }
+        await carregarSistema(ul);
       } catch (e) {
         mostrarErroConfig("Não foi possível carregar as configurações: " + e.message);
+      }
+    }
+
+    let timerLoginPowerBi = null;
+
+    function atualizarStatusLoginUi(info) {
+      const el = document.getElementById("statusLoginPowerBi");
+      const btn = document.getElementById("btnLoginPowerBi");
+      if (!el || !btn || !info) return;
+      if (info.status === "aberto") {
+        btn.disabled = true;
+        btn.innerText = "⏳ Aguardando login no Edge...";
+        el.style.color = "#1e40af";
+        el.innerText = info.mensagem;
+      } else if (info.status === "concluido") {
+        btn.disabled = false;
+        btn.innerText = "🔑 Entrar no Power BI";
+        el.style.color = "#15803d";
+        el.innerText = "✅ " + info.mensagem;
+      } else if (info.status === "erro") {
+        btn.disabled = false;
+        btn.innerText = "🔑 Entrar no Power BI";
+        el.style.color = "#b91c1c";
+        el.innerText = "⚠️ " + info.mensagem;
+      } else {
+        btn.disabled = false;
+        btn.innerText = "🔑 Entrar no Power BI";
+        el.innerText = "";
+      }
+    }
+
+    async function carregarSistema(ulSituacao) {
+      try {
+        const res = await fetch("/api/sistema/estado", { headers: { "X-CostaPresenca": "painel" } });
+        if (!res.ok) return;
+        const r = await res.json();
+        const ag = r.agendamento;
+        const stAg = document.getElementById("statusAgendamento");
+        const inpHora = document.getElementById("cfgHorarioColeta");
+        const btnAg = document.getElementById("btnAgendarColeta");
+        const btnRem = document.getElementById("btnRemoverAgendamento");
+
+        if (ag && stAg) {
+          if (!ag.suportado) {
+            stAg.innerText = "Agendamento pelo painel disponível apenas no Windows.";
+            if (btnAg) btnAg.disabled = true;
+            if (btnRem) btnRem.style.display = "none";
+          } else if (ag.ativo) {
+            const horaTxt = ag.horario || "horário configurado";
+            if (ag.horario && inpHora) inpHora.value = ag.horario;
+            if (ag.desatualizado) {
+              stAg.innerText = "⚠️ Tarefa antiga (" + horaTxt + ") aponta para um .bat antigo. Clique em Agendar para atualizar.";
+              stAg.style.color = "#b45309";
+            } else {
+              stAg.innerText = "✅ Ativa: coleta diária agendada para as " + horaTxt + ".";
+              stAg.style.color = "#15803d";
+            }
+            if (btnRem) btnRem.style.display = "inline-flex";
+          } else {
+            stAg.innerText = "Nenhuma coleta diária agendada ainda.";
+            stAg.style.color = "#64748b";
+            if (btnRem) btnRem.style.display = "none";
+          }
+
+          if (ulSituacao && ag.suportado) {
+            if (ag.ativo && !ag.desatualizado) {
+              ulSituacao.appendChild(itemSituacao(true, "Coleta diária agendada no Windows para as " + (ag.horario || "?") ));
+            } else if (ag.ativo && ag.desatualizado) {
+              ulSituacao.appendChild(itemSituacao(false, "Tarefa agendada antiga: clique em “Agendar coleta diária” abaixo para atualizar"));
+            } else {
+              ulSituacao.appendChild(itemSituacao(false, "Coleta diária não agendada (configure abaixo se desejar)"));
+            }
+          }
+        }
+
+        atualizarStatusLoginUi(r.loginPowerBi);
+        if (r.loginPowerBi && r.loginPowerBi.status === "aberto") {
+          iniciarAcompanhamentoLogin();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function iniciarAcompanhamentoLogin() {
+      if (timerLoginPowerBi) return;
+      timerLoginPowerBi = setInterval(async () => {
+        try {
+          const res = await fetch("/api/sistema/estado", { headers: { "X-CostaPresenca": "painel" } });
+          if (!res.ok) return;
+          const r = await res.json();
+          atualizarStatusLoginUi(r.loginPowerBi);
+          if (!r.loginPowerBi || r.loginPowerBi.status !== "aberto") {
+            clearInterval(timerLoginPowerBi);
+            timerLoginPowerBi = null;
+            if (r.loginPowerBi && r.loginPowerBi.status === "concluido") {
+              toast("Sessão institucional do Power BI salva com sucesso!", 6000);
+              carregarConfig();
+            } else if (r.loginPowerBi && r.loginPowerBi.status === "erro") {
+              toast(r.loginPowerBi.mensagem, 9000);
+            }
+          }
+        } catch {}
+      }, 2000);
+    }
+
+    async function entrarNoPowerBi() {
+      mostrarErroConfig("");
+      toast("Abrindo o Microsoft Edge em app.powerbi.com...", 6000);
+      try {
+        const res = await fetch("/api/sistema/login-powerbi", {
+          method: "POST",
+          headers: { "X-CostaPresenca": "painel" }
+        });
+        const r = await res.json();
+        if (!res.ok) {
+          toast("Erro: " + (r.erro || "Não foi possível abrir o Edge."), 8000);
+          mostrarErroConfig(r.erro || "Não foi possível abrir o Edge.");
+          return;
+        }
+        atualizarStatusLoginUi(r.loginPowerBi);
+        toast("Edge aberto! Conclua o login + MFA e feche a janela do Edge quando o Power BI carregar.", 10000);
+        iniciarAcompanhamentoLogin();
+      } catch (e) {
+        toast("Erro ao iniciar login do Power BI: " + e.message, 8000);
+      }
+    }
+
+    async function agendarColetaDiaria() {
+      mostrarErroConfig("");
+      const horario = (document.getElementById("cfgHorarioColeta").value || "").trim();
+      const btn = document.getElementById("btnAgendarColeta");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/sistema/agendamento", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CostaPresenca": "painel" },
+          body: JSON.stringify({ horario })
+        });
+        const r = await res.json();
+        if (!res.ok) {
+          mostrarErroConfig(r.erro || "Não foi possível agendar.");
+          toast("Erro: " + (r.erro || "Não foi possível agendar."), 9000);
+          return;
+        }
+        toast(r.mensagem || "Coleta diária agendada!", 6000);
+        carregarConfig();
+      } catch (e) {
+        mostrarErroConfig("Erro ao agendar coleta: " + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function desativarAgendamentoDiario() {
+      if (!confirm("Desativar a coleta diária automática no Windows?")) return;
+      mostrarErroConfig("");
+      const btn = document.getElementById("btnRemoverAgendamento");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/sistema/agendamento/remover", {
+          method: "POST",
+          headers: { "X-CostaPresenca": "painel" }
+        });
+        const r = await res.json();
+        if (!res.ok) {
+          mostrarErroConfig(r.erro || "Não foi possível desativar o agendamento.");
+          return;
+        }
+        toast(r.mensagem || "Agendamento desativado.", 6000);
+        carregarConfig();
+      } catch (e) {
+        mostrarErroConfig("Erro ao desativar agendamento: " + e.message);
+      } finally {
+        btn.disabled = false;
       }
     }
 

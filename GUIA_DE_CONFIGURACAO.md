@@ -56,7 +56,7 @@ Este guia leva um computador do zero até o sistema completo funcionando:
 
    Feche a janela preta para encerrar.
 
-> Dica: crie atalhos na área de trabalho para `CostaPresenca.bat`, `Entrar no Power BI.bat` e `Agendar atualizacao diaria.bat` (botão direito → **Enviar para → Área de trabalho (criar atalho)**). A secretaria só vai precisar deles.
+> Dica: crie um atalho na área de trabalho para `CostaPresenca.bat` (botão direito → **Enviar para → Área de trabalho (criar atalho)**). Ele é o único arquivo de que a secretaria vai precisar — login do Power BI e agendamento diário agora ficam em botões dentro do próprio Painel Web.
 
 ---
 
@@ -92,9 +92,9 @@ Se a escola não for de Foz do Iguaçu, ajuste também o **NRE** (no arquivo, `"
 
 ### 2.3 Login institucional
 
-1. Dê dois cliques em **`Entrar no Power BI.bat`**.
+1. No Painel Web (aba **📊 Visão Geral** ou **⚙️ Configurações**), clique em **🔑 Entrar no Power BI**.
 2. No Edge que abrir, entre com a conta da SEED e faça o MFA.
-3. Quando o Power BI carregar, **volte à janela preta e aperte ENTER**.
+3. Quando o Power BI carregar, **basta fechar a janela do Edge** — o painel avisa que a sessão foi salva.
 
 O login fica salvo em `.auth\powerbi-profile`. Só é preciso repetir quando a sessão expirar (veja a seção 9).
 
@@ -109,7 +109,7 @@ Os arquivos ficam em `data\presente-alunos\` (o mais recente é `presente-alunos
 
 ### 2.5 Coleta diária automática
 
-Dê dois cliques em **`Agendar atualizacao diaria.bat`** e aperte ENTER para aceitar 17:30, ou digite outro horário. Isso cria uma tarefa no Agendador de Tarefas do Windows que roda a coleta todo dia.
+No Painel Web, vá em **⚙️ Configurações → Coleta diária automática no Windows**, escolha o horário (padrão `17:30`) e clique em **⏰ Agendar coleta diária**. Isso cria uma tarefa no Agendador de Tarefas do Windows que roda a coleta todo dia (você também pode alterar ou desativar por ali).
 
 Para a tarefa rodar, o computador precisa estar **ligado e com o Windows logado** nesse horário.
 
@@ -281,7 +281,7 @@ De um celular qualquer, mande `oi` para o número da escola. O bot deve responde
 | Bilhete perdido | No terminal: `npm run cadastro -- novo-codigo <CGM>`. O código antigo deixa de valer; depois reimprima o bilhete da turma. |
 | Ver quantos pais já se cadastraram | Painel → aba Bilhetes: "X de Y alunos". |
 | Enviar avisos de falta | Painel → **💬 Notificações aos Pais**: confira a prévia, faça um envio de teste para o seu celular e então dispare. |
-| A coleta avisou que o login expirou | Dois cliques em **`Entrar no Power BI.bat`**, faça o MFA, aperte ENTER e rode o `CostaPresenca.bat` de novo. |
+| A coleta avisou que o login expirou | No painel, clique em **🔑 Entrar no Power BI**, faça o MFA, feche o Edge e rode o `CostaPresenca.bat` de novo. |
 
 **Como o pai se cadastra:** ele aponta a câmera para o QR do bilhete e toca em Enviar. Ou envia `CADASTRAR K7P-4Q2` (o código do bilhete) para o WhatsApp da escola. Depois disso:
 
@@ -320,7 +320,7 @@ O webhook não precisa ser refeito: ele é do app, não do número.
 |:---|:---|
 | `Ancora do visual nao apareceu apos o carregamento: Turma` (etapa 1/5) | A coleta genérica está ligada. Desligue-a em **Configurações** (2.1); a lista de alunos vem da etapa 3/5. |
 | `Relatorio esperado nao encontrado ... 2026 Presente Estadual` | O endereço em `config\local.json` está errado ou é o do modelo. Refaça a 2.1. |
-| `Sessao do Power BI expirou` | Dois cliques em `Entrar no Power BI.bat` (2.3). |
+| `Sessao do Power BI expirou` | No painel, clique em **🔑 Entrar no Power BI** (2.3). |
 | `Nao consegui deixar o filtro ESCOLA so com "..."` | O `escolaNome` em `config\local.json` não bate com o nome abreviado do filtro ESCOLA no Power BI. Veja como a escola aparece no filtro e ajuste (2.2). |
 | `Nenhum payload analítico de alunos foi interceptado` | O relatório demorou ou a visão TURMA não abriu. Rode de novo sem mexer no Edge. Se persistir, veja a tela salva em `artifacts\error-...\screenshot.png`. |
 | `Variável de ambiente obrigatória ausente: WHATSAPP_...` | Linha faltando ou vazia no `.env` (4.4 e 5.1). |
