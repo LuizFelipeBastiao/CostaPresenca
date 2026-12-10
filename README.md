@@ -401,3 +401,37 @@ Para verificar os tipos estritos do TypeScript:
 ```powershell
 npm run check
 ```
+
+
+
+
+## 👨‍💻 Autores
+
+**Erik Matheus Mazzuco**
+
+GitHub: [@Erik Mazzuco](https://github.com/ErikMazzuco)
+
+
+**Yasmin Yamamoto**
+
+GitHub: [@Yasmin Yamamoto](https://github.com/Yasmin-YY)
+
+
+**Guilherme Henrique da silva**
+
+GitHub: [@Black-Star-001](https://github.com/Black-Star-001)
+
+
+**Luiz Felipe Bastião**
+
+GitHub: [@LuizFelipeBastiao](https://github.com/LuizFelipeBastiao)
+
+
+**Rebeca de Andrade**
+
+GitHub: [@rebeca](https://github.com/rebeca)
+
+
+**Matheus Castilho**
+
+GitHub: [@Castilho-Matheus](https://github.com/Castilho-Matheus)
