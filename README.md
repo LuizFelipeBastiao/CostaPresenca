@@ -427,9 +427,9 @@ GitHub: [@Black-Star-001](https://github.com/Black-Star-001)
 GitHub: [@LuizFelipeBastiao](https://github.com/LuizFelipeBastiao)
 
 
-**Rebeca de Andrade**
+**Rebeca de Andrade Garcia**
 
-GitHub: [@rebeca](https://github.com/rebeca)
+GitHub: [@rebecandradegarcia](https://github.com/rebecandradegarcia)
 
 
 **Matheus Castilho**
