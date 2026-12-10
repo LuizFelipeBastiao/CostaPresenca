@@ -30,7 +30,10 @@ import {
   ErroAcaoSistema,
   agendarTarefaDiaria,
   consultarAgendamentoDiario,
+  iniciarColetaAgora,
   iniciarLoginPowerBi,
+  limparSessaoPowerBi,
+  obterEstadoColeta,
   obterEstadoLoginPowerBi,
   removerAgendamentoDiario
 } from "./acoes-sistema.js";
@@ -191,6 +194,19 @@ const server = http.createServer(async (req, res) => {
     const conta = obterConta();
     const token = lerCookies(req).get(COOKIE_SESSAO);
 
+    // Logo da escola: público (aparece também na tela de login).
+    if (pathname === "/logo-escola.webp" && method === "GET") {
+      try {
+        const imagem = fs.readFileSync(path.resolve("assets", "logo-escola.webp"));
+        res.writeHead(200, { "Content-Type": "image/webp", "Cache-Control": "public, max-age=86400" });
+        res.end(imagem);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+      return;
+    }
+
     if (pathname === "/login" && method === "GET") {
       if (sessoes.validar(token)) return redirecionar(res, "/");
       return responderHtml(res, 200, gerarHtmlLogin(conta.configurada));
@@ -284,6 +300,24 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // Atualizar dados agora: roda a mesma esteira do agendamento (coleta -> consolidação -> prévia),
+    // sem enviar nada. Liberado para quem está logado no painel, também pelo link público,
+    // porque a secretaria precisa atualizar sem estar na VM; o cabeçalho barra pedidos de outros sites.
+    if (pathname === "/api/sistema/coleta" && method === "GET") {
+      return responderJson(res, 200, { coleta: obterEstadoColeta() });
+    }
+
+    if (pathname === "/api/sistema/coleta" && method === "POST") {
+      if (req.headers["x-costapresenca"] !== "painel") return responderJson(res, 403, { erro: "Pedido recusado." });
+      try {
+        const coleta = await iniciarColetaAgora(process.cwd());
+        return responderJson(res, 200, { sucesso: true, coleta });
+      } catch (err) {
+        if (err instanceof ErroAcaoSistema || err instanceof ErroConfiguracao) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
     // Ações deste computador (login institucional do Power BI e agendamento: schtasks no Windows, crontab no Linux):
     // também restritas ao próprio computador (loopback + cabeçalho do painel).
     if (pathname === "/api/sistema/estado" && method === "GET") {
@@ -301,6 +335,19 @@ const server = http.createServer(async (req, res) => {
       try {
         const loginPowerBi = await iniciarLoginPowerBi(process.cwd());
         return responderJson(res, 200, { sucesso: true, loginPowerBi });
+      } catch (err) {
+        if (err instanceof ErroAcaoSistema) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
+    if (pathname === "/api/sistema/limpar-sessao" && method === "POST") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        const r = await limparSessaoPowerBi(process.cwd());
+        console.log(`[LOGIN] Login salvo do Power BI ${r.limpo ? "apagado pelo painel" : "nao existia"}.`);
+        return responderJson(res, 200, { sucesso: true, ...r });
       } catch (err) {
         if (err instanceof ErroAcaoSistema) return responderJson(res, 400, { erro: err.message });
         throw err;
@@ -659,8 +706,10 @@ function gerarHtmlLogin(contaConfigurada: boolean): string {
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .caixa { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px; width: 100%; max-width: 380px; box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.08); }
-    h1 { font-size: 22px; margin-bottom: 4px; }
-    .sub { color: #64748b; font-size: 14px; margin-bottom: 22px; }
+    h1 { font-size: 22px; margin-bottom: 4px; text-align: center; }
+    .sub { color: #64748b; font-size: 14px; margin-bottom: 22px; text-align: center; }
+    .logo { display: block; width: 96px; height: 96px; margin: 0 auto 14px; }
+    .caixa { border-top: 5px solid #5d7d3c; }
     label { display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 4px; }
     input { width: 100%; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 15px; margin-bottom: 14px; }
     button { width: 100%; padding: 11px; border: none; border-radius: 6px; background: #1e40af; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
@@ -672,6 +721,7 @@ function gerarHtmlLogin(contaConfigurada: boolean): string {
 </head>
 <body>
   <form class="caixa" id="form">
+    <img class="logo" src="/logo-escola.webp" alt="Logo do colégio" width="96" height="96">
     <h1>CostaPresença</h1>
     <p class="sub">Painel da secretaria. Entre para continuar.</p>
     ${avisoSemConta}
@@ -731,14 +781,18 @@ function gerarHtmlDashboard(): string {
       --danger: #b91c1c;
       --radius: 10px;
       --shadow: 0 4px 6px -1px rgb(0 0 0 / 0.07), 0 2px 4px -2px rgb(0 0 0 / 0.07);
+      --escola-azul: #233149;
+      --escola-verde: #5d7d3c;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
     
-    header { background: #0f172a; color: #fff; padding: 16px 28px; display: flex; justify-content: space-between; align-items: center; }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; }
-    .brand span { font-size: 12px; background: #334155; padding: 3px 8px; border-radius: 999px; }
+    header { background: var(--escola-azul); color: #fff; padding: 10px 28px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 4px solid var(--escola-verde); }
+    .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .brand img { width: 54px; height: 54px; flex: none; filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.35)); }
+    .brand-textos { display: flex; flex-direction: column; min-width: 0; }
+    .brand h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.3px; line-height: 1.2; }
+    .brand small { font-size: 12.5px; color: #c7d2e0; }
     .badge-canal { background: #0369a1; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; }
 
     nav { background: #ffffff; border-bottom: 1px solid var(--border); padding: 0 28px; display: flex; gap: 24px; }
@@ -789,24 +843,67 @@ function gerarHtmlDashboard(): string {
     .form-group label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: #475569; }
     .form-group input, .form-group select { width: 100%; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; }
 
-    .config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; margin-bottom: 20px; }
+    .config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; margin-bottom: 20px; align-items: start; }
     .config-card { background: var(--surface); padding: 20px; border-radius: var(--radius); border: 1px solid var(--border); box-shadow: var(--shadow); }
     .config-card h3 { font-size: 15px; margin-bottom: 4px; }
+    .card-cab { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    .card-cab h3 { margin: 0 0 2px; }
+    .card-cab p { font-size: 13px; color: var(--text-muted); }
+    .card-icone { flex: none; width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 21px; }
+    .ic-azul { background: #dbeafe; } .ic-verde { background: #dcfce7; } .ic-ambar { background: #fef3c7; } .ic-roxo { background: #ede9fe; } .ic-cinza { background: #e2e8f0; }
+    .acao-bloco { padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; margin-bottom: 14px; }
+    .acao-bloco > label { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+    .config-topo { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+    .config-topo .config-titulo { flex: 1; min-width: 240px; }
+    .config-topo h2 { font-size: 20px; }
+    .config-topo p { font-size: 13px; color: var(--text-muted); }
+    .verificacao { border: 1px solid #cbd5e1; border-left: 6px solid #94a3b8; background: #f1f5f9; border-radius: 12px; padding: 18px 20px; margin-bottom: 20px; }
+    .verificacao.ok { border-color: #86efac; border-left-color: #16a34a; background: #f0fdf4; }
+    .verificacao.pendente { border-color: #fcd34d; border-left-color: #d97706; background: #fffbeb; }
+    .verificacao-cab { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    .verificacao-icone { font-size: 30px; line-height: 1; }
+    .verificacao-cab h3 { font-size: 16px; }
+    .verificacao-cab p { font-size: 13px; color: var(--text-muted); }
+    .verificacao-placar { margin-left: auto; font-weight: 800; font-size: 13px; padding: 6px 12px; border-radius: 999px; background: #fff; border: 1px solid var(--border); white-space: nowrap; }
+    .conta-card { max-width: 640px; }
+    .conta-campos { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+    .conta-campos .inteiro { grid-column: 1 / -1; }
+    .fab-config { position: fixed; right: 24px; bottom: 24px; width: 58px; height: 58px; border-radius: 50%; background: var(--escola-azul); color: #fff; font-size: 26px; border: 3px solid var(--escola-verde); box-shadow: 0 8px 20px rgb(0 0 0 / 0.25); cursor: pointer; z-index: 90; display: flex; align-items: center; justify-content: center; transition: transform 0.2s ease; }
+    .fab-config:hover { transform: rotate(60deg) scale(1.06); }
+    .fab-config::after { content: "Configurações"; position: absolute; right: 70px; background: var(--escola-azul); color: #fff; font-size: 13px; font-weight: 600; padding: 6px 10px; border-radius: 6px; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+    .fab-config:hover::after { opacity: 1; transform: rotate(-60deg); }
+    @media (max-width: 640px) { .conta-campos { grid-template-columns: 1fr; } header { padding: 10px 16px; } .brand h1 { font-size: 16px; } }
     .config-card > p { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
     .form-group small { display: block; color: var(--text-muted); font-size: 12px; margin-top: 3px; }
     .form-check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-bottom: 14px; }
     .form-check input { margin-top: 4px; }
-    .situacao-lista { list-style: none; font-size: 14px; }
-    .situacao-lista li { padding: 6px 0; border-bottom: 1px solid var(--border); }
-    .situacao-lista li:last-child { border-bottom: none; }
-    .toast { position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff; padding: 12px 20px; border-radius: 8px; font-size: 14px; box-shadow: var(--shadow); display: none; z-index: 200; }
+    .situacao-lista { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+    .situacao-lista li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid var(--border); font-size: 13.5px; }
+    .situacao-lista li.pendente { border-color: #fcd34d; }
+    .sit-ic { flex: none; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: #fff; background: #16a34a; }
+    .situacao-lista li.pendente .sit-ic { background: #d97706; }
+    .coleta-andamento { display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-left: 6px solid var(--primary); border-radius: 12px; padding: 16px 20px; margin-bottom: 20px; }
+    .coleta-andamento.ok { background: #f0fdf4; border-color: #86efac; border-left-color: #16a34a; }
+    .coleta-andamento.erro { background: #fef2f2; border-color: #fca5a5; border-left-color: #dc2626; }
+    .coleta-cab { display: flex; align-items: center; gap: 12px; }
+    .coleta-cab strong { font-size: 15px; }
+    .coleta-cab span { font-size: 13px; color: #334155; }
+    .coleta-andamento details { margin-top: 10px; font-size: 12px; color: #475569; }
+    .coleta-andamento pre { margin-top: 6px; background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; max-height: 180px; overflow: auto; font-size: 11.5px; }
+    .girando { width: 22px; height: 22px; border: 3px solid #bfdbfe; border-top-color: var(--primary); border-radius: 50%; animation: girar 0.9s linear infinite; flex: none; }
+    @keyframes girar { to { transform: rotate(360deg); } }
+    .btn:disabled { opacity: 0.6; cursor: default; }
+    .toast { position: fixed; bottom: 96px; right: 24px; background: #0f172a; color: #fff; padding: 12px 20px; border-radius: 8px; font-size: 14px; box-shadow: var(--shadow); display: none; z-index: 200; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <h1>CostaPresença</h1>
-      <span id="headerEscola">Carregando...</span>
+      <img src="/logo-escola.webp" alt="Logo do colégio" width="54" height="54">
+      <div class="brand-textos">
+        <h1 id="headerEscola">CostaPresença</h1>
+        <small id="headerSub">Painel da secretaria</small>
+      </div>
     </div>
     <div style="display: flex; gap: 10px; align-items: center;">
       <span class="badge-canal" id="headerCanal">Modo: Carregando</span>
@@ -816,16 +913,28 @@ function gerarHtmlDashboard(): string {
   </header>
 
   <nav>
-    <button class="nav-btn active" onclick="trocarAba('aba-visao')">📊 Visão Geral</button>
-    <button class="nav-btn" onclick="trocarAba('aba-notificacoes')">💬 Notificações aos Pais</button>
-    <button class="nav-btn" onclick="trocarAba('aba-busca-ativa')">🚨 Busca Ativa / Conselho</button>
-    <button class="nav-btn" onclick="trocarAba('aba-contatos')">👥 Cadastro de Telefones</button>
-    <button class="nav-btn" onclick="trocarAba('aba-bilhetes')">🎟️ Bilhetes do WhatsApp</button>
-    <button class="nav-btn" onclick="trocarAba('aba-historico')">📜 Histórico de Disparos</button>
-    <button class="nav-btn" onclick="trocarAba('aba-config')">⚙️ Configurações</button>
+    <button class="nav-btn active" data-aba="aba-visao" onclick="trocarAba('aba-visao')">📊 Visão Geral</button>
+    <button class="nav-btn" data-aba="aba-notificacoes" onclick="trocarAba('aba-notificacoes')">💬 Notificações aos Pais</button>
+    <button class="nav-btn" data-aba="aba-busca-ativa" onclick="trocarAba('aba-busca-ativa')">🚨 Busca Ativa / Conselho</button>
+    <button class="nav-btn" data-aba="aba-contatos" onclick="trocarAba('aba-contatos')">👥 Cadastro de Telefones</button>
+    <button class="nav-btn" data-aba="aba-bilhetes" onclick="trocarAba('aba-bilhetes')">🎟️ Bilhetes do WhatsApp</button>
+    <button class="nav-btn" data-aba="aba-historico" onclick="trocarAba('aba-historico')">📜 Histórico de Disparos</button>
   </nav>
 
   <main>
+    <div class="coleta-andamento" id="coletaAndamento">
+      <div class="coleta-cab">
+        <div class="girando" id="coletaGirando"></div>
+        <div>
+          <strong id="coletaTitulo">Atualizando os dados...</strong><br>
+          <span id="coletaEtapa"></span>
+        </div>
+        <button class="btn btn-primary" id="coletaLogin" type="button" style="margin-left: auto; display: none;" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
+        <button class="btn btn-outline" id="coletaFechar" type="button" style="display: none;" onclick="document.getElementById('coletaAndamento').style.display = 'none'">Fechar</button>
+      </div>
+      <details><summary>Ver detalhes</summary><pre id="coletaLinhas"></pre></details>
+    </div>
+
     <!-- ABA 1: VISÃO GERAL -->
     <section id="aba-visao" class="tab-content active">
       <div class="metrics-grid">
@@ -857,7 +966,7 @@ function gerarHtmlDashboard(): string {
           <p style="font-size: 13px; color: var(--text-muted);">Execute as rotinas sem precisar abrir comandos no terminal.</p>
         </div>
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-          <button class="btn btn-outline" onclick="recarregarPrevia()">🔄 Atualizar Prévia</button>
+          <button class="btn btn-outline btn-atualizar-dados" onclick="atualizarDados()" title="Busca os dados mais recentes no Power BI e refaz a prévia (não envia mensagens)">🔄 Atualizar dados</button>
           <button class="btn btn-primary" onclick="abrirModalDisparo()">🚀 Disparar Mensagens aos Pais</button>
           <a class="btn btn-outline" href="/conselho-tutelar" target="_blank">📋 Emitir Ficha do Conselho Tutelar</a>
           <button class="btn btn-outline" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
@@ -873,7 +982,7 @@ function gerarHtmlDashboard(): string {
           <span id="rotuloSemana" style="font-size: 13px; font-weight: 600; color: #475569;"></span>
         </div>
         <div style="display: flex; gap: 10px;">
-          <button class="btn btn-outline" onclick="recarregarPrevia()">🔄 Recarregar</button>
+          <button class="btn btn-outline btn-atualizar-dados" onclick="atualizarDados()" title="Busca os dados mais recentes no Power BI e refaz a prévia (não envia mensagens)">🔄 Atualizar dados</button>
           <button class="btn btn-success" onclick="abrirModalDisparo()">🚀 Enviar Mensagens aos Responsáveis</button>
         </div>
       </div>
@@ -1026,43 +1135,37 @@ function gerarHtmlDashboard(): string {
       </div>
     </section>
 
-    <!-- ABA: CONFIGURAÇÕES -->
+    <!-- ABA: CONFIGURAÇÕES (aberta pelo botão flutuante ⚙️) -->
     <section id="aba-config" class="tab-content">
-      <div class="action-bar">
-        <div>
-          <h2 style="font-size: 16px;">Configurações</h2>
-          <p style="font-size: 13px; color: var(--text-muted);">Valem a partir da próxima coleta. Só podem ser alteradas no computador do CostaPresença; o acesso ao painel (abaixo) pode ser trocado de qualquer lugar.</p>
+      <div class="config-topo">
+        <button class="btn btn-outline" type="button" onclick="trocarAba('aba-visao')">← Voltar ao painel</button>
+        <div class="config-titulo">
+          <h2>⚙️ Configurações</h2>
+          <p>Valem a partir da próxima coleta. Só podem ser alteradas no computador do CostaPresença; o acesso ao painel (no fim da página) pode ser trocado de qualquer lugar.</p>
         </div>
         <button class="btn btn-success" id="btnSalvarConfig" onclick="salvarConfig()">💾 Salvar configurações</button>
       </div>
-      <div class="config-grid">
-        <div class="config-card">
-          <h3>Acesso ao painel</h3>
-          <p>Usuário e senha para entrar no painel. Ao salvar, quem estiver conectado em outro navegador precisa entrar de novo.</p>
-          <div id="contaAviso" style="display:none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; background: #fef3c7; color: #92400e; font-size: 13px;"></div>
-          <div class="form-group"><label for="contaUsuario">Usuário</label><input id="contaUsuario" type="text" autocomplete="username"></div>
-          <div class="form-group">
-            <label for="contaNovaSenha">Nova senha</label>
-            <input id="contaNovaSenha" type="password" autocomplete="new-password">
-            <small>Pelo menos 8 caracteres. Deixe vazio para trocar só o usuário.</small>
+
+      <div class="verificacao" id="cfgVerificacao">
+        <div class="verificacao-cab">
+          <span class="verificacao-icone" id="cfgVerifIcone">🔎</span>
+          <div>
+            <h3 id="cfgVerifTitulo">Verificando este computador...</h3>
+            <p>Só consulta. Senhas e tokens continuam no arquivo .env e nunca aparecem aqui.</p>
           </div>
-          <div class="form-group"><label for="contaConfirma">Repita a nova senha</label><input id="contaConfirma" type="password" autocomplete="new-password"></div>
-          <div class="form-group">
-            <label for="contaSenhaAtual">Senha atual</label>
-            <input id="contaSenhaAtual" type="password" autocomplete="current-password">
-            <small>Obrigatória para qualquer mudança.</small>
-          </div>
-          <div id="contaErro" style="display:none; margin-bottom: 12px; color: var(--danger); font-size: 13px;"></div>
-          <button class="btn btn-primary" id="btnSalvarConta" onclick="salvarConta()">🔒 Salvar acesso</button>
+          <span class="verificacao-placar" id="cfgVerifPlacar"></span>
         </div>
+        <ul class="situacao-lista" id="cfgSituacao"><li>Carregando...</li></ul>
       </div>
 
       <div id="configErro" style="display:none; margin-bottom: 16px; padding: 12px 16px; border-radius: 8px; background: #fee2e2; color: #991b1b; font-size: 14px;"></div>
 
       <div class="config-grid">
         <div class="config-card">
-          <h3>Coleta no Power BI</h3>
-          <p>Como a escola aparece nos filtros do Power BI da SEED e quais relatórios abrir.</p>
+          <div class="card-cab">
+            <span class="card-icone ic-azul">📡</span>
+            <div><h3>Coleta no Power BI</h3><p>Como a escola aparece nos filtros do Power BI da SEED e quais relatórios abrir.</p></div>
+          </div>
           <div class="form-group">
             <label for="cfgEscolaNome">Nome da escola no filtro ESCOLA</label>
             <input id="cfgEscolaNome" type="text">
@@ -1074,7 +1177,7 @@ function gerarHtmlDashboard(): string {
           <div class="form-group">
             <label for="cfgPresenteUrl">Endereço do relatório Presente Estadual</label>
             <input id="cfgPresenteUrl" type="url" placeholder="https://app.powerbi.com/groups/me/apps/...">
-            <small>Abra o relatório no navegador e copie o endereço da barra.</small>
+            <small>Preenchido sozinho quando você abre o relatório na janela do “Entrar no Power BI”. Também dá para colar o endereço da barra do navegador. Vazio, a coleta fica desligada.</small>
           </div>
           <div class="form-group">
             <label for="cfgPresenteNome">Título do relatório Presente Estadual</label>
@@ -1093,9 +1196,15 @@ function gerarHtmlDashboard(): string {
         </div>
 
         <div class="config-card">
-          <h3>Escola</h3>
-          <p>Dados que aparecem nas mensagens aos responsáveis e nos bilhetes.</p>
-          <div class="form-group"><label for="cfgEscolaMsg">Nome da escola nas mensagens</label><input id="cfgEscolaMsg" type="text"></div>
+          <div class="card-cab">
+            <span class="card-icone ic-verde">🏫</span>
+            <div><h3>Escola</h3><p>Dados que aparecem no topo do painel, nas mensagens aos responsáveis e nos bilhetes.</p></div>
+          </div>
+          <div class="form-group">
+            <label for="cfgEscolaMsg">Nome da escola</label>
+            <input id="cfgEscolaMsg" type="text">
+            <small>Como os pais conhecem a escola. Aparece no topo do painel e nas mensagens.</small>
+          </div>
           <div class="form-group">
             <label for="cfgTelefone">Telefone da secretaria</label>
             <input id="cfgTelefone" type="text" placeholder="(45) 0000-0000">
@@ -1106,9 +1215,13 @@ function gerarHtmlDashboard(): string {
             <input id="cfgWhatsapp" type="text" placeholder="(45) 99999-0000">
             <small>Impresso nos bilhetes e dentro do QR. Se mudar, imprima os bilhetes de novo (os códigos continuam os mesmos).</small>
           </div>
+        </div>
 
-          <h3 style="margin-top: 22px;">Avisos de falta</h3>
-          <p>Quem recebe e como sai a mensagem.</p>
+        <div class="config-card">
+          <div class="card-cab">
+            <span class="card-icone ic-ambar">🔔</span>
+            <div><h3>Avisos de falta</h3><p>Quem recebe e como sai a mensagem.</p></div>
+          </div>
           <div class="form-group">
             <label for="cfgCanal">Canal de envio</label>
             <select id="cfgCanal">
@@ -1137,42 +1250,68 @@ function gerarHtmlDashboard(): string {
             <small>Abaixo disso, a mensagem pede que a família procure a escola com urgência.</small>
           </div>
           <label class="form-check"><input type="checkbox" id="cfgConsentimento"><span>Só enviar para quem deu consentimento (LGPD)</span></label>
-          <label class="form-check"><input type="checkbox" id="cfgAprovacao"><span>Cadastros pelo bot ficam pendentes até a secretaria aprovar<br><small style="color: var(--text-muted);">O bot passa a seguir essa opção depois de reiniciado (feche a janela do bot e abra o painel de novo).</small></span></label>
+          <label class="form-check"><input type="checkbox" id="cfgAprovacao"><span>Cadastros pelo bot ficam pendentes até a secretaria aprovar<br><small style="color: var(--text-muted);">O bot passa a seguir essa opção depois de reiniciado.</small></span></label>
         </div>
 
         <div class="config-card">
-          <h3>Situação deste computador</h3>
-          <p>Só consulta. Senhas e tokens continuam no arquivo .env e nunca aparecem aqui.</p>
-          <ul class="situacao-lista" id="cfgSituacao"><li>Carregando...</li></ul>
-
-          <h3 style="margin-top: 22px;">Ações deste computador</h3>
-          <p>Substituem os antigos atalhos separados — funcionam apenas no computador do CostaPresença.</p>
-
-          <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
-            <label>Sessão institucional do Power BI</label>
-            <small style="display: block; margin-bottom: 10px; color: var(--text-muted);">
-              Abre o navegador (Edge, Chrome ou Chromium, o que houver) em <code>app.powerbi.com</code> na tela deste computador para fazer login e MFA. Quando o Power BI carregar, basta fechar a janela do navegador.
-            </small>
-            <button class="btn btn-primary" id="btnLoginPowerBi" type="button" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
-            <div id="statusLoginPowerBi" style="margin-top: 8px; font-size: 12.5px; color: #334155;"></div>
+          <div class="card-cab">
+            <span class="card-icone ic-roxo">🖥️</span>
+            <div><h3>Ações deste computador</h3><p>Funcionam apenas no computador do CostaPresença.</p></div>
           </div>
-
-          <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
-            <label for="cfgHorarioColeta">Coleta diária automática</label>
+          <div class="acao-bloco">
+            <label>🔑 Sessão institucional do Power BI</label>
+            <small style="display: block; margin-bottom: 10px; color: var(--text-muted);">
+              Abre o navegador (Edge, Chrome ou Chromium, o que houver) em <code>app.powerbi.com</code> na tela deste computador para fazer login e MFA. Quando a Microsoft perguntar <b>“Continuar conectado?”</b>, escolha <b>Sim</b> (sem isso a sessão some ao fechar a janela). Antes de fechar, abra o relatório <b>Presente Estadual</b>: o painel pega o endereço sozinho.
+            </small>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-primary" id="btnLoginPowerBi" type="button" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
+              <button class="btn btn-outline" id="btnLimparSessao" type="button" onclick="limparSessaoPowerBi()" title="Apaga o login salvo para começar do zero">🧹 Começar do zero</button>
+            </div>
+            <div id="statusLoginPowerBi" style="margin-top: 8px; font-size: 12.5px; color: #334155;"></div>
+            <small style="display: block; margin-top: 8px; color: var(--text-muted);">A pergunta “Continuar conectado?” sumiu ou o login entra na conta errada? Use <b>Começar do zero</b> e entre de novo.</small>
+          </div>
+          <div class="acao-bloco">
+            <label for="cfgHorarioColeta">⏰ Coleta diária automática</label>
             <small id="statusAgendamento" style="display: block; margin-bottom: 10px; color: var(--text-muted);">Verificando agendamento...</small>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-              <input id="cfgHorarioColeta" type="time" value="17:30" style="width: 120px;">
+              <input id="cfgHorarioColeta" type="time" value="17:30" style="width: 120px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px;">
               <button class="btn btn-primary" id="btnAgendarColeta" type="button" onclick="agendarColetaDiaria()">⏰ Agendar coleta diária</button>
               <button class="btn btn-outline" id="btnRemoverAgendamento" type="button" onclick="desativarAgendamentoDiario()" style="display: none;">Desativar</button>
             </div>
             <small style="display: block; margin-top: 8px; color: var(--text-muted);">
-              Agenda a coleta diária neste computador (Agendador de Tarefas no Windows, crontab no Linux) para coletar e gerar a prévia sozinho (não envia mensagens automaticamente). O computador precisa estar ligado no horário.
+              Coleta e gera a prévia sozinho todo dia (não envia mensagens automaticamente). O computador precisa estar ligado no horário.
             </small>
           </div>
         </div>
       </div>
+
+      <div class="config-card conta-card">
+        <div class="card-cab">
+          <span class="card-icone ic-cinza">🔒</span>
+          <div><h3>Acesso ao painel</h3><p>Usuário e senha para entrar no painel. Ao salvar, quem estiver conectado em outro navegador precisa entrar de novo.</p></div>
+        </div>
+        <div id="contaAviso" style="display:none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; background: #fef3c7; color: #92400e; font-size: 13px;"></div>
+        <div class="conta-campos">
+          <div class="form-group"><label for="contaUsuario">Usuário</label><input id="contaUsuario" type="text" autocomplete="username"></div>
+          <div class="form-group">
+            <label for="contaSenhaAtual">Senha atual</label>
+            <input id="contaSenhaAtual" type="password" autocomplete="current-password">
+            <small>Obrigatória para qualquer mudança.</small>
+          </div>
+          <div class="form-group">
+            <label for="contaNovaSenha">Nova senha</label>
+            <input id="contaNovaSenha" type="password" autocomplete="new-password">
+            <small>Pelo menos 8 caracteres. Vazio = troca só o usuário.</small>
+          </div>
+          <div class="form-group"><label for="contaConfirma">Repita a nova senha</label><input id="contaConfirma" type="password" autocomplete="new-password"></div>
+        </div>
+        <div id="contaErro" style="display:none; margin-bottom: 12px; color: var(--danger); font-size: 13px;"></div>
+        <button class="btn btn-primary" id="btnSalvarConta" onclick="salvarConta()">🔒 Salvar acesso</button>
+      </div>
     </section>
   </main>
+
+  <button class="fab-config" id="fabConfig" type="button" title="Configurações" aria-label="Abrir configurações" onclick="trocarAba('aba-config')">⚙️</button>
 
   <!-- MODAL DE DISPARO -->
   <div class="modal-overlay" id="modalDisparo">
@@ -1293,7 +1432,10 @@ function gerarHtmlDashboard(): string {
       document.querySelectorAll(".tab-content").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".nav-btn").forEach(el => el.classList.remove("active"));
       document.getElementById(abaId).classList.add("active");
-      event.target.classList.add("active");
+      const botaoAba = document.querySelector('.nav-btn[data-aba="' + abaId + '"]');
+      if (botaoAba) botaoAba.classList.add("active");
+      document.getElementById("fabConfig").style.display = abaId === "aba-config" ? "none" : "flex";
+      window.scrollTo({ top: 0, behavior: "smooth" });
       if (abaId === "aba-busca-ativa") carregarBuscaAtiva();
       if (abaId === "aba-historico") carregarHistorico();
       if (abaId === "aba-bilhetes") carregarBilhetes();
@@ -1314,8 +1456,38 @@ function gerarHtmlDashboard(): string {
 
     function itemSituacao(ok, texto) {
       const li = document.createElement("li");
-      li.innerText = (ok ? "✅ " : "⚠️ ") + texto;
+      li.className = ok ? "ok" : "pendente";
+      const icone = document.createElement("span");
+      icone.className = "sit-ic";
+      icone.innerText = ok ? "✓" : "!";
+      const descricao = document.createElement("span");
+      descricao.innerText = texto;
+      li.append(icone, descricao);
       return li;
+    }
+
+    // Resume a verificação no topo da aba: verde se tudo ok, âmbar se falta algo.
+    function atualizarVerificacao(bloqueada) {
+      const caixa = document.getElementById("cfgVerificacao");
+      const titulo = document.getElementById("cfgVerifTitulo");
+      const icone = document.getElementById("cfgVerifIcone");
+      const placar = document.getElementById("cfgVerifPlacar");
+      if (bloqueada) {
+        caixa.className = "verificacao";
+        icone.innerText = "🔒";
+        titulo.innerText = "A verificação só aparece no computador do CostaPresença";
+        placar.innerText = "";
+        document.getElementById("cfgSituacao").innerHTML = "";
+        return;
+      }
+      const ok = document.querySelectorAll("#cfgSituacao li.ok").length;
+      const pendentes = document.querySelectorAll("#cfgSituacao li.pendente").length;
+      caixa.className = "verificacao " + (pendentes === 0 ? "ok" : "pendente");
+      icone.innerText = pendentes === 0 ? "✅" : "⚠️";
+      titulo.innerText = pendentes === 0
+        ? "Tudo pronto neste computador"
+        : pendentes + (pendentes === 1 ? " item precisa" : " itens precisam") + " de atenção";
+      placar.innerText = ok + " de " + (ok + pendentes) + " ok";
     }
 
     async function carregarConfig() {
@@ -1323,7 +1495,7 @@ function gerarHtmlDashboard(): string {
       try {
         const res = await fetch("/api/configuracoes", { headers: { "X-CostaPresenca": "painel" } });
         const r = await res.json();
-        if (!res.ok) { mostrarErroConfig(r.erro); return; }
+        if (!res.ok) { mostrarErroConfig(r.erro); atualizarVerificacao(true); return; }
         const v = r.valores;
         for (const [id, [grupo, campo]] of Object.entries(CAMPOS_CONFIG)) document.getElementById(id).value = v[grupo][campo];
         document.getElementById("cfgAno").value = v.powerbi.anoLetivo;
@@ -1341,6 +1513,7 @@ function gerarHtmlDashboard(): string {
         const ul = document.getElementById("cfgSituacao");
         ul.innerHTML = "";
         ul.appendChild(itemSituacao(s.loginPowerBi, s.loginPowerBi ? "Login do Power BI feito neste computador" : "Falta o login do Power BI: clique em “Entrar no Power BI” abaixo"));
+        ul.appendChild(itemSituacao(Boolean(v.powerbi.presente.url), v.powerbi.presente.url ? "Endereço do relatório Presente Estadual preenchido" : "Falta o endereço do relatório Presente Estadual (sem ele a coleta fica desligada)"));
         ul.appendChild(itemSituacao(s.arquivos.env, s.arquivos.env ? "Arquivo .env encontrado" : "Arquivo .env não encontrado"));
         for (const [nome, ok] of Object.entries(s.segredos)) ul.appendChild(itemSituacao(ok, nome + (ok ? " preenchido" : " vazio no .env")));
         ul.appendChild(itemSituacao(s.ngrok, s.ngrok ? "ngrok encontrado (o bot recebe mensagens)" : "ngrok não encontrado: só é preciso no computador que roda o bot"));
@@ -1348,6 +1521,7 @@ function gerarHtmlDashboard(): string {
           ul.appendChild(itemSituacao(false, "O canal WhatsApp está escolhido, mas falta preencher variáveis no .env"));
         }
         await carregarSistema(ul);
+        atualizarVerificacao(false);
       } catch (e) {
         mostrarErroConfig("Não foi possível carregar as configurações: " + e.message);
       }
@@ -1471,10 +1645,24 @@ function gerarHtmlDashboard(): string {
           return;
         }
         atualizarStatusLoginUi(r.loginPowerBi);
-        toast("Navegador aberto! Conclua o login + MFA e feche a janela do navegador quando o Power BI carregar.", 10000);
+        toast("Navegador aberto! Faça o login + MFA, em “Continuar conectado?” escolha Sim, abra o relatório Presente Estadual e feche a janela.", 12000);
         iniciarAcompanhamentoLogin();
       } catch (e) {
         toast("Erro ao iniciar login do Power BI: " + e.message, 8000);
+      }
+    }
+
+    async function limparSessaoPowerBi() {
+      if (!confirm("Apagar o login do Power BI salvo neste computador?\\n\\nDepois é só clicar em “Entrar no Power BI” e entrar de novo (escolha Sim em “Continuar conectado?”). Os dados coletados não são apagados.")) return;
+      mostrarErroConfig("");
+      try {
+        const res = await fetch("/api/sistema/limpar-sessao", { method: "POST", headers: { "X-CostaPresenca": "painel" } });
+        const r = await res.json();
+        if (!res.ok) { mostrarErroConfig(r.erro); toast("⚠️ " + r.erro, 9000); return; }
+        toast(r.mensagem, 9000);
+        carregarConfig();
+      } catch (e) {
+        mostrarErroConfig("Erro ao apagar o login: " + e.message);
       }
     }
 
@@ -1551,7 +1739,12 @@ function gerarHtmlDashboard(): string {
           body: JSON.stringify(dados)
         });
         const r = await res.json();
-        if (!res.ok) { mostrarErroConfig(r.erro); return; }
+        if (!res.ok) {
+          mostrarErroConfig(r.erro);
+          toast("Não foi salvo: " + r.erro, 9000);
+          document.getElementById("configErro").scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
         toast(r.alterados.length ? "Salvo: " + r.alterados.join(", ") : "Nada mudou.");
         carregarStatus();
         carregarConfig();
@@ -1596,7 +1789,13 @@ function gerarHtmlDashboard(): string {
       try {
         const res = await fetch("/api/status");
         const s = await res.json();
-        document.getElementById("headerEscola").innerText = s.escola || "Escola";
+        // O modelo vem com um texto de exemplo no nome: até alguém preencher, fica o nome do sistema.
+        const nomeEscola = (s.escola || "").trim();
+        const nomeValido = nomeEscola && !/como os pais conhecem/i.test(nomeEscola);
+        document.getElementById("headerEscola").innerText = nomeValido ? nomeEscola : "CostaPresença";
+        document.getElementById("headerSub").innerText = nomeValido
+          ? "CostaPresença · Painel da secretaria"
+          : "Painel da secretaria · defina o nome da escola em ⚙️ Configurações";
         document.getElementById("headerCanal").innerText = "Canal: " + s.canal;
         document.getElementById("cardTotalAlunos").innerText = s.totalAlunos || 0;
         document.getElementById("cardDataColeta").innerText = "Atualizado em: " + s.dataUltimaColeta;
@@ -1810,9 +2009,72 @@ function gerarHtmlDashboard(): string {
       }
     }
 
+    // ---------- Atualizar dados (coleta no Power BI + consolidação + prévia) ----------
+    let timerColeta = null;
+
+    function mostrarColeta(c) {
+      const caixa = document.getElementById("coletaAndamento");
+      if (!c || c.status === "ocioso") return;
+      const rodando = c.status === "rodando";
+      caixa.style.display = "block";
+      caixa.className = "coleta-andamento" + (c.status === "concluido" ? " ok" : c.status === "erro" ? " erro" : "");
+      document.getElementById("coletaGirando").style.display = rodando ? "block" : "none";
+      document.getElementById("coletaFechar").style.display = rodando ? "none" : "inline-flex";
+      const pediuLogin = c.status === "erro" && /pediu login/.test(c.mensagem || "");
+      document.getElementById("coletaLogin").style.display = pediuLogin ? "inline-flex" : "none";
+      document.getElementById("coletaFechar").style.marginLeft = pediuLogin ? "0" : "auto";
+      document.getElementById("coletaTitulo").innerText = rodando
+        ? "Atualizando os dados do Power BI..."
+        : (c.status === "concluido" ? "✅ " : "⚠️ ") + c.mensagem;
+      document.getElementById("coletaEtapa").innerText = rodando ? (c.etapa + " · " + c.mensagem) : "";
+      document.getElementById("coletaLinhas").innerText = (c.linhas || []).join("\\n");
+      document.querySelectorAll(".btn-atualizar-dados").forEach(b => {
+        b.disabled = rodando;
+        b.innerText = rodando ? "⏳ Atualizando..." : "🔄 Atualizar dados";
+      });
+    }
+
+    function acompanharColeta() {
+      if (timerColeta) return;
+      timerColeta = setInterval(async () => {
+        try {
+          const r = await (await fetch("/api/sistema/coleta")).json();
+          mostrarColeta(r.coleta);
+          if (r.coleta.status !== "rodando") {
+            clearInterval(timerColeta);
+            timerColeta = null;
+            toast(r.coleta.mensagem, 8000);
+            carregarStatus();
+            recarregarPrevia();
+          }
+        } catch (e) {}
+      }, 3000);
+    }
+
+    async function atualizarDados() {
+      if (!confirm("Buscar agora os dados mais recentes no Power BI?\\n\\nLeva alguns minutos e não envia nenhuma mensagem: só atualiza os números e a prévia.")) return;
+      try {
+        const res = await fetch("/api/sistema/coleta", { method: "POST", headers: { "X-CostaPresenca": "painel" } });
+        const r = await res.json();
+        if (!res.ok) { toast("⚠️ " + (r.erro || "Não foi possível atualizar."), 10000); return; }
+        mostrarColeta(r.coleta);
+        acompanharColeta();
+      } catch (e) {
+        toast("Erro ao iniciar a atualização: " + e.message, 8000);
+      }
+    }
+
+    async function verificarColetaEmAndamento() {
+      try {
+        const r = await (await fetch("/api/sistema/coleta")).json();
+        if (r.coleta && r.coleta.status === "rodando") { mostrarColeta(r.coleta); acompanharColeta(); }
+      } catch (e) {}
+    }
+
     carregarConta();
     carregarStatus();
     recarregarPrevia();
+    verificarColetaEmAndamento();
   </script>
 </body>
 </html>`;

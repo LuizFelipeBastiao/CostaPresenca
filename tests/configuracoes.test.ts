@@ -75,6 +75,28 @@ test("configurações: salva os campos editáveis e preserva o resto dos arquivo
   assert.ok(fs.existsSync(path.join(raiz, "config", "local.json.bak")));
 });
 
+test("configurações: salva sem o endereço do Presente Estadual e deixa a coleta desligada", () => {
+  const raiz = raizTemporaria();
+  const r = salvarConfiguracoes(
+    raiz,
+    entrada(raiz, (c) => {
+      c.powerbi.presente.url = "";
+      c.powerbi.presente.coletaGenerica = true;
+      c.escola.nome = "Colégio Estadual Marechal Artur da Costa e Silva";
+    })
+  );
+  assert.ok(r.alterados.includes("Nome da escola nas mensagens"));
+
+  const presente = lerJson(raiz, "local.json").reports.find((x: any) => x.id === "presente-estadual");
+  assert.match(presente.url, /COLE-AQUI-A-URL-AUTORIZADA/); // o .bat e o .sh pulam a coleta com este marcador
+  assert.equal(presente.enabled, false);
+  assert.equal(lerJson(raiz, "notificacoes.json").escola.nome, "Colégio Estadual Marechal Artur da Costa e Silva");
+
+  const relido = lerConfiguracoes(raiz).valores;
+  assert.equal(relido.powerbi.presente.url, "");
+  assert.deepEqual(salvarConfiguracoes(raiz, relido).alterados, []);
+});
+
 test("configurações: recusa valores inválidos sem gravar nenhum arquivo", () => {
   const raiz = raizTemporaria();
   const casos: Array<[string, (c: Configuracoes) => void, RegExp]> = [

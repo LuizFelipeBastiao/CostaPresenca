@@ -51,6 +51,12 @@ const ID_PRESENTE = "presente-estadual";
 const ID_APRENDIZAGEM = "aprendizagem-parana";
 const NOME_APRENDIZAGEM_PADRAO = "Aprendizagem Paraná";
 const MARCADOR_MODELO = "COLE-AQUI";
+/**
+ * Endereço gravado quando o Presente Estadual fica sem endereço: o schema exige uma URL,
+ * e o CostaPresenca.bat / costapresenca.sh pulam a coleta ao ver este marcador.
+ * Assim dá para salvar o resto (nome da escola, avisos...) antes de ter o endereço.
+ */
+const URL_MODELO_PRESENTE = "https://app.powerbi.com/COLE-AQUI-A-URL-AUTORIZADA";
 
 interface Caminhos {
   local: string;
@@ -247,7 +253,7 @@ export function validarEntrada(entrada: unknown, hostsPermitidos: string[]): Con
       anoLetivo: campoNumero(p.anoLetivo, "Ano letivo", 2020, 2040, true),
       presente: {
         nome: campoTexto(pr.nome, "Nome do relatório Presente Estadual"),
-        url: campoUrl(pr.url, "Endereço do Presente Estadual", hosts, false),
+        url: campoUrl(pr.url, "Endereço do Presente Estadual", hosts, true),
         coletaGenerica: campoBool(pr.coletaGenerica, "Coleta genérica")
       },
       aprendizagem: {
@@ -278,15 +284,17 @@ function aplicarLocal(local: Obj, v: Configuracoes["powerbi"]): Obj {
   novo.context = { ...(novo.context ?? {}), escolaNome: v.escolaNome, nre: v.nre, municipio: v.municipio, anoLetivo: v.anoLetivo };
   const lista: Obj[] = Array.isArray(novo.reports) ? novo.reports : [];
   const presente = lista.find((r) => r?.id === ID_PRESENTE);
+  const urlPresente = v.presente.url || URL_MODELO_PRESENTE;
+  const coletaGenerica = v.presente.url ? v.presente.coletaGenerica : false;
   if (presente) {
     presente.name = v.presente.nome;
-    presente.url = v.presente.url;
-    presente.enabled = v.presente.coletaGenerica;
+    presente.url = urlPresente;
+    presente.enabled = coletaGenerica;
   } else {
     lista.unshift({
       id: ID_PRESENTE,
       name: v.presente.nome,
-      url: v.presente.url,
+      url: urlPresente,
       visualTitle: "Turma",
       visualAnchorText: "Turma",
       filters: [],
@@ -294,7 +302,7 @@ function aplicarLocal(local: Obj, v: Configuracoes["powerbi"]): Obj {
       extractionMode: "auto",
       domZoomSteps: 0,
       outputName: ID_PRESENTE,
-      enabled: v.presente.coletaGenerica
+      enabled: coletaGenerica
     });
   }
   const iAprendizagem = lista.findIndex((r) => r?.id === ID_APRENDIZAGEM);

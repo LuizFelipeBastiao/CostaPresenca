@@ -137,7 +137,8 @@ export async function unlockBookmarkAndScope(
   if (!canonico(textoFinal).includes(canonico(escolaAlvo))) {
     throw new Error(
       `Nao consegui deixar o filtro ESCOLA so com "${escolaAlvo}" (o filtro mostra: "${textoFinal.trim()}"). ` +
-      `Confira o nome em context.escolaNome no config/local.json.`
+      `O Power BI costuma abreviar o nome (ex.: "ARTHUR DA C SILVA, C E C-M ..."): abra o filtro ESCOLA no relatório, ` +
+      `veja como a escola aparece e copie um trecho em ⚙️ Configurações → "Nome da escola no filtro ESCOLA".`
     );
   }
 }

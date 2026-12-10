@@ -95,6 +95,30 @@ function ambienteDoNavegador(): Record<string, string> | undefined {
   return env;
 }
 
+/**
+ * Liga "Continuar de onde parei" no perfil do navegador (preferência session.restore_on_startup = 1).
+ * Com ela, o próprio navegador mantém os cookies de sessão entre uma abertura e outra, cifrados
+ * dentro do perfil como os demais. Isso importa quando a Microsoft não oferece "Continuar
+ * conectado?": sem a opção, a sessão some ao fechar e a coleta cai em "Escolha uma conta".
+ * Devolve true se precisou mudar o arquivo.
+ */
+export function manterSessaoAoReabrir(profileDirectory: string): boolean {
+  const pasta = path.join(path.resolve(profileDirectory), "Default");
+  const arquivo = path.join(pasta, "Preferences");
+  let prefs: Record<string, unknown> = {};
+  try {
+    prefs = JSON.parse(fs.readFileSync(arquivo, "utf8")) as Record<string, unknown>;
+  } catch {
+    // Perfil novo (ou arquivo ilegível): começa só com esta preferência.
+  }
+  const sessao = (prefs.session && typeof prefs.session === "object" ? prefs.session : {}) as Record<string, unknown>;
+  if (sessao.restore_on_startup === 1) return false;
+  prefs.session = { ...sessao, restore_on_startup: 1 };
+  fs.mkdirSync(pasta, { recursive: true });
+  fs.writeFileSync(arquivo, JSON.stringify(prefs), "utf8");
+  return true;
+}
+
 /** No Linux, sem tela nenhuma o navegador com janela nem abre. */
 export function semTela(env: NodeJS.ProcessEnv = process.env, plataforma: NodeJS.Platform = process.platform): boolean {
   if (plataforma === "win32" || plataforma === "darwin") return false;
@@ -113,6 +137,12 @@ export async function launchAuthorizedContext(
     throw new Error(
       "Não há tela para abrir o navegador. No Linux rode pelo ./costapresenca.sh (ele usa o xvfb-run sozinho) ou preencha NAVEGADOR_DISPLAY no .env."
     );
+  }
+
+  try {
+    manterSessaoAoReabrir(profile);
+  } catch (err) {
+    console.warn("[NAVEGADOR] Nao foi possivel ligar 'Continuar de onde parei':", err instanceof Error ? err.message : String(err));
   }
 
   const ordem = ordemNavegadores(process.env.NAVEGADOR, lerUltimo(profile));
