@@ -23,10 +23,40 @@ import {
   obterEstadoLoginPowerBi,
   removerAgendamentoDiario
 } from "./acoes-sistema.js";
+import {
+  ARQUIVO_CONTA_PADRAO,
+  COOKIE_SESSAO,
+  ContaPainel,
+  ErroConta,
+  LimiteTentativas,
+  Sessoes,
+  cookieSessao,
+  ipCliente,
+  lerCookies
+} from "./painel/auth.js";
 
 const PORTA = Number(process.env.PORT || 3000);
 
 carregarEnv();
+
+const sessoes = new Sessoes();
+const limiteLogin = new LimiteTentativas();
+let contaCache: ContaPainel | null = null;
+
+/** A conta do painel. Enquanto não existe, tenta criá-la com PAINEL_USUARIO/PAINEL_SENHA do .env. */
+function obterConta(): ContaPainel {
+  if (contaCache?.configurada) return contaCache;
+  const arquivo = process.env.PAINEL_CONTA_ARQUIVO || ARQUIVO_CONTA_PADRAO;
+  try {
+    contaCache = ContaPainel.carregar(arquivo, { usuario: process.env.PAINEL_USUARIO, senha: process.env.PAINEL_SENHA });
+  } catch (err) {
+    if (!(err instanceof ErroConta)) throw err;
+    console.error(`[LOGIN] PAINEL_USUARIO/PAINEL_SENHA do .env não servem: ${err.message}`);
+    contaCache = ContaPainel.carregar(arquivo);
+  }
+  if (contaCache.configurada) console.log(`[LOGIN] Conta do painel pronta (usuário ${contaCache.usuario}).`);
+  return contaCache;
+}
 
 function obterCaminhoCsvPresenca(config: NotificacoesConfig): string {
   const dir = path.resolve(config.dataDirectory, config.fontePresenca);
@@ -49,6 +79,11 @@ function processarPlanoAtual(config: NotificacoesConfig) {
 function responderJson(res: http.ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
+}
+
+function redirecionar(res: http.ServerResponse, destino: string) {
+  res.writeHead(302, { Location: destino });
+  res.end();
 }
 
 function responderHtml(res: http.ServerResponse, status: number, html: string) {
@@ -81,7 +116,10 @@ const NOMES_LOCAIS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
  */
 function pedidoDoProprioComputador(req: http.IncomingMessage): string | null {
   const remoto = req.socket.remoteAddress ?? "";
-  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remoto)) {
+  // O proxy reverso e o túnel rodam na própria VM e chegam por loopback; quem passou
+  // por eles vem de fora e traz algum destes cabeçalhos.
+  const veioDeProxy = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"].some(h => req.headers[h] !== undefined);
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remoto) || veioDeProxy) {
     return "As configurações só podem ser vistas e alteradas no computador onde o CostaPresença está instalado.";
   }
   const host = String(req.headers.host ?? "");
@@ -125,19 +163,107 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   const method = req.method || "GET";
 
-  // CORS básico para permitir requisições locais
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-
+  // Sem CORS: o painel só conversa com ele mesmo. Com "Access-Control-Allow-Origin: *"
+  // qualquer site aberto no navegador da secretaria podia ler os dados dos alunos e
+  // disparar avisos. O navegador manda Origin em todo POST entre sites (até nos que
+  // não passam por preflight), então um Origin diferente do próprio painel é recusado.
   if (method === "OPTIONS") {
     res.writeHead(204);
     res.end();
     return;
   }
+  const origem = req.headers.origin;
+  if (method === "POST" && origem !== undefined && origem !== `http://${req.headers.host}` && origem !== `https://${req.headers.host}`) {
+    responderJson(res, 403, { erro: "Pedido de outro site recusado." });
+    return;
+  }
+
+  // Dados pessoais: nada em cache, nada dentro de iframe de outro site.
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "same-origin");
 
   try {
     carregarEnv(".env", true);
+
+    // Login: tudo, menos a tela de login, exige sessão.
+    const conta = obterConta();
+    const token = lerCookies(req).get(COOKIE_SESSAO);
+
+    if (pathname === "/login" && method === "GET") {
+      if (sessoes.validar(token)) return redirecionar(res, "/");
+      return responderHtml(res, 200, gerarHtmlLogin(conta.configurada));
+    }
+
+    if (pathname === "/api/login" && method === "POST") {
+      const ip = ipCliente(req);
+      const espera = limiteLogin.bloqueado(ip);
+      if (espera > 0) {
+        return responderJson(res, 429, { erro: `Muitas tentativas erradas. Tente de novo em ${Math.ceil(espera / 60)} minuto(s).` });
+      }
+      const body = await lerCorpoLimitado(req, 4096).catch(() => ({}));
+      const { usuario, senha } = (body ?? {}) as { usuario?: unknown; senha?: unknown };
+      if (!conta.configurada) {
+        return responderJson(res, 503, { erro: "O acesso ao painel ainda não foi criado: preencha PAINEL_USUARIO e PAINEL_SENHA no arquivo .env." });
+      }
+      if (!conta.autenticar(usuario, senha)) {
+        limiteLogin.registrarFalha(ip);
+        console.warn(`[LOGIN] Tentativa errada de ${ip}.`);
+        return responderJson(res, 401, { erro: "Usuário ou senha incorretos." });
+      }
+      limiteLogin.limpar(ip);
+      sessoes.encerrar(token);
+      const novo = sessoes.criar(conta.usuario!);
+      res.setHeader("Set-Cookie", cookieSessao(req, novo, Math.floor(sessoes.duracaoMaximaMs / 1000)));
+      console.log(`[LOGIN] Entrada de ${conta.usuario} a partir de ${ip}.`);
+      return responderJson(res, 200, { sucesso: true });
+    }
+
+    const usuarioLogado = sessoes.validar(token);
+    if (!usuarioLogado) {
+      if (pathname.startsWith("/api/")) return responderJson(res, 401, { erro: "Sessão expirada. Entre de novo." });
+      return redirecionar(res, "/login");
+    }
+
+    if (pathname === "/api/logout" && method === "POST") {
+      sessoes.encerrar(token);
+      res.setHeader("Set-Cookie", cookieSessao(req, "", 0));
+      return responderJson(res, 200, { sucesso: true });
+    }
+
+    // Conta do painel: qualquer pessoa logada pode trocar, sabendo a senha atual.
+    if (pathname === "/api/conta" && method === "GET") {
+      return responderJson(res, 200, {
+        usuario: conta.usuario,
+        atualizadoEm: conta.atualizadoEm,
+        senhaInicialNoEnv: Boolean(process.env.PAINEL_SENHA)
+      });
+    }
+
+    if (pathname === "/api/conta" && method === "POST") {
+      if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+        return responderJson(res, 415, { erro: "Formato não suportado." });
+      }
+      const ip = ipCliente(req);
+      const espera = limiteLogin.bloqueado(ip);
+      if (espera > 0) {
+        return responderJson(res, 429, { erro: `Muitas tentativas erradas. Tente de novo em ${Math.ceil(espera / 60)} minuto(s).` });
+      }
+      try {
+        const body = (await lerCorpoLimitado(req, 4096)) as { senhaAtual?: unknown; usuario?: unknown; novaSenha?: unknown };
+        conta.alterar(body.senhaAtual, body.usuario, body.novaSenha);
+      } catch (err) {
+        if (err instanceof ErroConta || err instanceof ErroConfiguracao) {
+          if (err.message.startsWith("A senha atual")) limiteLogin.registrarFalha(ip);
+          return responderJson(res, 400, { erro: err.message });
+        }
+        throw err;
+      }
+      sessoes.encerrarOutras(token, conta.usuario!);
+      console.log(`[LOGIN] Conta do painel alterada por ${usuarioLogado} (agora: ${conta.usuario}).`);
+      return responderJson(res, 200, { sucesso: true, usuario: conta.usuario });
+    }
 
     // Configurações: tratadas antes de carregar o notificacoes.json, para que um
     // arquivo com erro possa ser corrigido pelo próprio painel.
@@ -519,6 +645,71 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function gerarHtmlLogin(contaConfigurada: boolean): string {
+  const avisoSemConta = contaConfigurada
+    ? ""
+    : `<p class="aviso">O acesso ainda não foi criado. No computador do CostaPresença, preencha <b>PAINEL_USUARIO</b> e <b>PAINEL_SENHA</b> no arquivo .env e recarregue esta página.</p>`;
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Entrar | CostaPresença</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .caixa { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px; width: 100%; max-width: 380px; box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.08); }
+    h1 { font-size: 22px; margin-bottom: 4px; }
+    .sub { color: #64748b; font-size: 14px; margin-bottom: 22px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 4px; }
+    input { width: 100%; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 15px; margin-bottom: 14px; }
+    button { width: 100%; padding: 11px; border: none; border-radius: 6px; background: #1e40af; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .erro { color: #b91c1c; font-size: 14px; margin-bottom: 12px; min-height: 1em; }
+    .aviso { background: #fef3c7; color: #92400e; font-size: 13px; padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <form class="caixa" id="form">
+    <h1>CostaPresença</h1>
+    <p class="sub">Painel da secretaria. Entre para continuar.</p>
+    ${avisoSemConta}
+    <label for="usuario">Usuário</label>
+    <input id="usuario" name="usuario" autocomplete="username" autofocus required>
+    <label for="senha">Senha</label>
+    <input id="senha" name="senha" type="password" autocomplete="current-password" required>
+    <div class="erro" id="erro"></div>
+    <button type="submit" id="entrar">Entrar</button>
+  </form>
+  <script>
+    document.getElementById("form").addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      const erro = document.getElementById("erro");
+      const btn = document.getElementById("entrar");
+      erro.innerText = "";
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ usuario: document.getElementById("usuario").value, senha: document.getElementById("senha").value })
+        });
+        const r = await res.json();
+        if (res.ok) { location.href = "/"; return; }
+        erro.innerText = r.erro || "Não foi possível entrar.";
+        document.getElementById("senha").value = "";
+      } catch (e) {
+        erro.innerText = "Sem resposta do painel. Ele está ligado?";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
 function gerarHtmlDashboard(): string {
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -619,6 +810,8 @@ function gerarHtmlDashboard(): string {
     </div>
     <div style="display: flex; gap: 10px; align-items: center;">
       <span class="badge-canal" id="headerCanal">Modo: Carregando</span>
+      <span id="headerUsuario" style="font-size: 13px; color: #cbd5e1;"></span>
+      <button class="btn btn-outline" style="color: #fff; border-color: #475569; padding: 5px 12px; font-size: 13px;" onclick="sair()">Sair</button>
     </div>
   </header>
 
@@ -838,10 +1031,32 @@ function gerarHtmlDashboard(): string {
       <div class="action-bar">
         <div>
           <h2 style="font-size: 16px;">Configurações</h2>
-          <p style="font-size: 13px; color: var(--text-muted);">Valem a partir da próxima atualização do CostaPresenca.bat. Só podem ser alteradas neste computador.</p>
+          <p style="font-size: 13px; color: var(--text-muted);">Valem a partir da próxima atualização do CostaPresenca.bat. Só podem ser alteradas no computador do CostaPresença; o acesso ao painel (abaixo) pode ser trocado de qualquer lugar.</p>
         </div>
         <button class="btn btn-success" id="btnSalvarConfig" onclick="salvarConfig()">💾 Salvar configurações</button>
       </div>
+      <div class="config-grid">
+        <div class="config-card">
+          <h3>Acesso ao painel</h3>
+          <p>Usuário e senha para entrar no painel. Ao salvar, quem estiver conectado em outro navegador precisa entrar de novo.</p>
+          <div id="contaAviso" style="display:none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; background: #fef3c7; color: #92400e; font-size: 13px;"></div>
+          <div class="form-group"><label for="contaUsuario">Usuário</label><input id="contaUsuario" type="text" autocomplete="username"></div>
+          <div class="form-group">
+            <label for="contaNovaSenha">Nova senha</label>
+            <input id="contaNovaSenha" type="password" autocomplete="new-password">
+            <small>Pelo menos 8 caracteres. Deixe vazio para trocar só o usuário.</small>
+          </div>
+          <div class="form-group"><label for="contaConfirma">Repita a nova senha</label><input id="contaConfirma" type="password" autocomplete="new-password"></div>
+          <div class="form-group">
+            <label for="contaSenhaAtual">Senha atual</label>
+            <input id="contaSenhaAtual" type="password" autocomplete="current-password">
+            <small>Obrigatória para qualquer mudança.</small>
+          </div>
+          <div id="contaErro" style="display:none; margin-bottom: 12px; color: var(--danger); font-size: 13px;"></div>
+          <button class="btn btn-primary" id="btnSalvarConta" onclick="salvarConta()">🔒 Salvar acesso</button>
+        </div>
+      </div>
+
       <div id="configErro" style="display:none; margin-bottom: 16px; padding: 12px 16px; border-radius: 8px; background: #fee2e2; color: #991b1b; font-size: 14px;"></div>
 
       <div class="config-grid">
@@ -1008,6 +1223,64 @@ function gerarHtmlDashboard(): string {
     let previaGlobal = null;
     let toastTimer = null;
 
+    // Sessão expirada (ou painel reiniciado): volta para a tela de login.
+    const fetchOriginal = window.fetch.bind(window);
+    window.fetch = async function (...args) {
+      const r = await fetchOriginal(...args);
+      if (r.status === 401) location.href = "/login";
+      return r;
+    };
+
+    async function sair() {
+      try { await fetchOriginal("/api/logout", { method: "POST" }); } catch (e) {}
+      location.href = "/login";
+    }
+
+    async function carregarConta() {
+      try {
+        const r = await (await fetch("/api/conta")).json();
+        document.getElementById("headerUsuario").innerText = r.usuario ? "👤 " + r.usuario : "";
+        document.getElementById("contaUsuario").value = r.usuario || "";
+        const aviso = document.getElementById("contaAviso");
+        aviso.innerText = r.senhaInicialNoEnv
+          ? "A senha inicial ainda está escrita no arquivo .env (PAINEL_SENHA). Depois de trocar a senha aqui, apague as linhas PAINEL_USUARIO e PAINEL_SENHA de lá."
+          : "";
+        aviso.style.display = r.senhaInicialNoEnv ? "block" : "none";
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function salvarConta() {
+      const erro = document.getElementById("contaErro");
+      const mostrar = msg => { erro.innerText = msg || ""; erro.style.display = msg ? "block" : "none"; };
+      mostrar("");
+      const usuario = document.getElementById("contaUsuario").value.trim();
+      const novaSenha = document.getElementById("contaNovaSenha").value;
+      const confirma = document.getElementById("contaConfirma").value;
+      const senhaAtual = document.getElementById("contaSenhaAtual").value;
+      if (!senhaAtual) return mostrar("Digite a senha atual.");
+      if (novaSenha !== confirma) return mostrar("As duas senhas novas não são iguais.");
+      const btn = document.getElementById("btnSalvarConta");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/conta", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ usuario, novaSenha, senhaAtual })
+        });
+        const r = await res.json();
+        if (!res.ok) return mostrar(r.erro);
+        for (const id of ["contaNovaSenha", "contaConfirma", "contaSenhaAtual"]) document.getElementById(id).value = "";
+        toast(novaSenha ? "Usuário e senha atualizados." : "Usuário atualizado.");
+        carregarConta();
+      } catch (e) {
+        mostrar("Não foi possível salvar: " + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     function toast(msg, duracao = 4500) {
       const t = document.getElementById("toast");
       t.innerText = msg;
@@ -1024,7 +1297,7 @@ function gerarHtmlDashboard(): string {
       if (abaId === "aba-busca-ativa") carregarBuscaAtiva();
       if (abaId === "aba-historico") carregarHistorico();
       if (abaId === "aba-bilhetes") carregarBilhetes();
-      if (abaId === "aba-config") carregarConfig();
+      if (abaId === "aba-config") { carregarConfig(); carregarConta(); }
     }
 
     const CAMPOS_CONFIG = {
@@ -1537,6 +1810,7 @@ function gerarHtmlDashboard(): string {
       }
     }
 
+    carregarConta();
     carregarStatus();
     recarregarPrevia();
   </script>
@@ -1544,7 +1818,11 @@ function gerarHtmlDashboard(): string {
 </html>`;
 }
 
-server.listen(PORTA, () => {
+// PAINEL_HOST=127.0.0.1 deixa o painel visível só dentro do próprio computador (ou VM).
+// Vazio: escuta em todas as interfaces, como antes (rede da escola).
+const HOST_PAINEL = process.env.PAINEL_HOST?.trim() || undefined;
+
+server.listen(PORTA, HOST_PAINEL, () => {
   console.log(`\n============================================================`);
   console.log(`  PAINEL COSTA PRESENCA PRONTO E OPERACIONAL!`);
   console.log(`  Acesse no navegador: http://localhost:${PORTA}`);

@@ -316,7 +316,7 @@ npm run cadastro -- recusar 123456789
 
 ### 3. Expor o bot na internet (túnel)
 
-A Meta só entrega mensagens numa URL **HTTPS pública**. O bot roda no PC da escola e escuta apenas em `localhost:3001`. Um túnel publica **somente** essa porta; o painel (porta 3000) não passa pelo túnel e não fica exposto na internet (mas pode ser aberto por outros computadores da rede da escola, porque ainda não tem login).
+A Meta só entrega mensagens numa URL **HTTPS pública**. O bot roda no PC da escola e escuta apenas em `localhost:3001`. Um túnel publica **somente** essa porta; o painel (porta 3000) não passa pelo túnel e não fica exposto na internet (na rede da escola ele pede usuário e senha; veja `PAINEL_USUARIO`/`PAINEL_SENHA` no `.env.example`).
 
 Com o **ngrok**, a conta gratuita já vem com um endereço fixo (`algo.ngrok-free.dev`) que não muda ao reiniciar:
 
