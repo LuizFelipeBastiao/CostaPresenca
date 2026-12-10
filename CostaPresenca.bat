@@ -120,14 +120,14 @@ echo [3/5] Extracao nominal de presenca e faltas...
 call npm run collect:presente-alunos
 if errorlevel 1 (
     echo [AVISO] Falha na extracao de presenca nominal. Prosseguindo com os dados anteriores...
-    echo         Se o Power BI pediu login, de dois cliques em "Entrar no Power BI.bat" e depois rode de novo.
+    echo         Se o Power BI pediu login, clique em "Entrar no Power BI" no Painel Web e depois rode de novo.
 )
 goto :APOS_POWERBI
 
 :PULAR_POWERBI
 echo [1-3/5] Coleta do Power BI ignorada ^(config\local.json ou login institucional ainda nao configurados^).
 echo         Usando os arquivos CSV locais ja existentes em data\.
-echo         Para ativar a coleta automatica, configure config\local.json e de dois cliques em "Entrar no Power BI.bat".
+echo         Para ativar a coleta automatica, abra o Painel Web em Configuracoes e clique em "Entrar no Power BI".
 
 :APOS_POWERBI
 echo.

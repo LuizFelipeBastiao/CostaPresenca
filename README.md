@@ -23,7 +23,7 @@ Com um **duplo clique** em `CostaPresenca.bat`, ele executa tudo em sequência a
    - **🚀 Disparo em 1 Clique:** Envio seguro para os responsáveis (com opção de teste prévio no seu próprio celular).
    - **👥 Cadastro de Telefones:** Formulário rápido para adicionar o telefone de pais pendentes sem editar planilhas.
    - **🎟️ Bilhetes do WhatsApp:** Quantos alunos já têm responsável cadastrado pelo bot e o botão que abre os bilhetes (código + QR) para imprimir, por turma ou só de quem ainda falta.
-   - **⚙️ Configurações:** Endereços dos relatórios do Power BI, nome da escola no filtro, dados da escola nas mensagens, canal e regras dos avisos, com validação antes de salvar. Mostra também se o login do Power BI, o `.env` e o ngrok estão prontos (sem exibir segredos). Só funciona no próprio computador do CostaPresença.
+   - **⚙️ Configurações:** Endereços dos relatórios do Power BI, nome da escola no filtro, dados da escola nas mensagens, canal e regras dos avisos, com validação antes de salvar. Mostra também se o login do Power BI, o `.env`, o ngrok e o agendamento diário estão prontos (sem exibir segredos), além dos botões **🔑 Entrar no Power BI** e **⏰ Agendar coleta diária**. Só funciona no próprio computador do CostaPresença.
    - **📋 Ficha do Conselho Tutelar:** Emissão e impressão da ficha oficial FICAI para alunos infrequentes com base na LDB e ECA.
    - **📜 Histórico Auditável:** Registro de todos os envios e confirmações de entrega.
 
@@ -34,12 +34,10 @@ Com um **duplo clique** em `CostaPresenca.bat`, ele executa tudo em sequência a
 | `CostaPresenca.bat` | **Padrão (duplo clique):** roda tudo de uma vez e abre o Painel Web |
 | `CostaPresenca.bat --painel` | Abre direto o Painel Web (`http://localhost:3000`) sem rodar a coleta |
 | `CostaPresenca.bat --coleta` | Roda apenas coleta + consolidação + prévia e encerra (usado no agendamento) |
-| `CostaPresenca.bat --agendar [HH:MM]` | Cria a tarefa agendada diária no Windows (padrão `17:30`) |
-| `CostaPresenca.bat --login` | Abre o Edge para fazer login institucional e MFA no Power BI |
+| `CostaPresenca.bat --agendar [HH:MM]` | Cria a tarefa agendada diária no Windows (padrão `17:30`) — também disponível na aba **⚙️ Configurações** do painel |
+| `CostaPresenca.bat --login` | Abre o Edge para fazer login institucional e MFA no Power BI — também disponível no botão **🔑 Entrar no Power BI** do painel |
 | `CostaPresenca.bat --diagnostico` | Confere credenciais, número e template da WhatsApp Cloud API |
 | `CostaPresenca.bat --bot` | Liga só o bot que cadastra os pais pelo WhatsApp (porta 3001). O duplo clique normal já liga o bot e o túnel sozinho |
-| `Entrar no Power BI.bat` | Duplo clique: abre o Edge para o login institucional (MFA) quando a sessão do Power BI expira |
-| `Agendar atualizacao diaria.bat` | Duplo clique: cria a tarefa do Windows que coleta os dados todo dia (rodar uma vez por computador) |
 | `CostaPresenca.bat --ajuda` | Mostra todas as opções disponíveis |
 
 *(Se preferir abrir somente o painel pelo Node/npm: `npm start` ou `npm run ui`)*.
@@ -374,7 +372,9 @@ Cada mensagem tratada vira uma linha em `data/cadastros/bot.jsonl`, com o telefo
 
 ## ⏰ Agendamento Automático no Windows
 
-Para executar a coleta diária automaticamente (ex.: às 17:30 ao término do turno escolar):
+Para executar a coleta diária automaticamente (ex.: às 17:30 ao término do turno escolar), basta abrir o Painel Web em **⚙️ Configurações → Coleta diária automática no Windows**, escolher o horário e clicar em **⏰ Agendar coleta diária** (você também pode desativar por lá).
+
+Se preferir pelo terminal:
 ```powershell
 .\CostaPresenca.bat --agendar
 # ou informando o horário direto:
@@ -386,7 +386,7 @@ Para executar a coleta diária automaticamente (ex.: às 17:30 ao término do tu
 
 ## 🧪 Testes Automatizados
 
-Para executar os 23 testes automatizados do sistema:
+Para executar os testes automatizados do sistema:
 ```powershell
 npm test
 ```

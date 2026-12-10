@@ -66,7 +66,7 @@ Se a rede da UTFPR obrigar o uso de **proxy** para sair para a internet, precisa
 - ngrok, com uma conta gratuita e o authtoken configurado (`ngrok config add-authtoken ...`)
 - Uma conta de usuário do Windows para o sistema, com permissão para criar tarefas agendadas
 
-Depois é só copiar o projeto, criar `config/local.json`, `config/notificacoes.json` e `.env` (o `CostaPresenca.bat` cria a partir dos modelos) e rodar `Entrar no Power BI.bat` e `Agendar atualizacao diaria.bat`.
+Depois é só copiar o projeto, criar `config/local.json`, `config/notificacoes.json` e `.env` (o `CostaPresenca.bat` cria a partir dos modelos) e, no painel (aba ⚙️ Configurações, dentro da própria VM), clicar em **🔑 Entrar no Power BI** e **⏰ Agendar coleta diária**.
 
 ## 4. Pontos para combinar antes
 
@@ -77,7 +77,7 @@ Depois é só copiar o projeto, criar `config/local.json`, `config/notificacoes.
 
 ## 5. Se só houver VM Linux
 
-Funciona, mas exige adaptações no projeto (os atalhos `.bat` e o Agendador de Tarefas são do Windows):
+Funciona, mas exige adaptações no projeto (o `CostaPresenca.bat` e o Agendador de Tarefas, usado pelo botão de agendamento, são do Windows):
 
 - Ubuntu 24.04 com ambiente gráfico leve e acesso remoto (xrdp ou VNC), porque o login com MFA precisa de uma tela; 2 vCPU, 6 GB RAM, 40 GB de disco.
 - Edge para Linux (`npx playwright install msedge`) ou troca para o Chromium.
