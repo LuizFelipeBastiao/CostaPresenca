@@ -1,0 +1,4 @@
+# Scripts de shell precisam de LF para rodar no Linux, mesmo editados no Windows.
+*.sh text eol=lf
+# O .bat do Windows fica com CRLF.
+*.bat text eol=crlf

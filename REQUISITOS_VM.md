@@ -75,14 +75,15 @@ Depois é só copiar o projeto, criar `config/local.json`, `config/notificacoes.
 3. **Sessão do Windows aberta.** A coleta abre o Edge com janela, então precisa de um usuário logado. Ao sair da RDP, é preciso **desconectar** (fechar a janela), não "Sair". Se a VM reiniciar, alguém tem que entrar de novo, a não ser que a TI permita logon automático desse usuário.
 4. **Dados pessoais (LGPD).** A VM vai guardar nomes, CGM e frequência de alunos e telefones de responsáveis. Precisamos da autorização da escola para isso, acesso à VM restrito à equipe, e combinar se haverá backup e onde (pastas `data/`, `.auth/`, `config/` e o arquivo `.env`).
 
-## 5. Se só houver VM Linux
+## 5. VM Linux (Ubuntu)
 
-Funciona, mas exige adaptações no projeto (o `CostaPresenca.bat` e o Agendador de Tarefas, usado pelo botão de agendamento, são do Windows):
+A VM será Ubuntu, e o projeto já está pronto para isso: o passo a passo está no [INSTALACAO_UBUNTU.md](INSTALACAO_UBUNTU.md). O que muda em relação ao Windows descrito acima:
 
-- Ubuntu 24.04 com ambiente gráfico leve e acesso remoto (xrdp ou VNC), porque o login com MFA precisa de uma tela; 2 vCPU, 6 GB RAM, 40 GB de disco.
-- Edge para Linux (`npx playwright install msedge`) ou troca para o Chromium.
-- Scripts `.sh`, serviços `systemd` para o painel, o bot e o ngrok, e um timer ou cron para a coleta rodando sob `xvfb-run`.
+- Ubuntu 22.04/24.04 com ambiente gráfico leve e acesso à tela (xrdp, VNC ou console), só para o login com MFA. O resto é feito por SSH. 2 vCPU, 6 GB de RAM (8 GB é melhor), 40 GB de disco.
 - Porta de entrada: 22 (SSH) no lugar da 3389, também só pela rede ou VPN da UTFPR.
+- Navegador: Edge para Linux, Chrome ou o Chromium do Playwright. A coleta usa o que estiver instalado.
+- `costapresenca.sh` no lugar do `.bat`; serviços `systemd` para o painel, o bot e o ngrok; coleta diária pelo `crontab`, rodando numa tela virtual (`xvfb-run`). Assim a coleta não depende de ninguém logado na área de trabalho, e o item 3 da seção 4 deixa de valer.
+- HTTPS do painel: Caddy no lugar do IIS na opção A.
 
 ## Ajustes já feitos no projeto para a VM
 

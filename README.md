@@ -3,6 +3,8 @@
 Solução auditável para automação do acompanhamento da frequência escolar, leitura dos relatórios oficiais do Power BI da SEED-PR, notificação personalizada de responsáveis via WhatsApp/e-mail e emissão de fichas para o Conselho Tutelar.
 
 > 📘 **Configurando pela primeira vez?** Siga o [Guia de configuração](GUIA_DE_CONFIGURACAO.md): passo a passo do computador novo até o bot do WhatsApp respondendo.
+>
+> 🐧 **No Ubuntu (VM da UTFPR)?** Use o `costapresenca.sh` no lugar do `.bat` e siga o [INSTALACAO_UBUNTU.md](INSTALACAO_UBUNTU.md).
 
 ---
 
@@ -41,6 +43,10 @@ Com um **duplo clique** em `CostaPresenca.bat`, ele executa tudo em sequência a
 | `CostaPresenca.bat --ajuda` | Mostra todas as opções disponíveis |
 
 *(Se preferir abrir somente o painel pelo Node/npm: `npm start` ou `npm run ui`)*.
+
+No Linux, `./costapresenca.sh` aceita as mesmas opções e mais `--desagendar`, `--navegadores`, `--instalar-servicos`, `--remover-servicos` e `--status` (veja o [INSTALACAO_UBUNTU.md](INSTALACAO_UBUNTU.md)).
+
+**Navegador:** a coleta e o login usam o que houver (`NAVEGADOR=auto` no `.env`: o último que funcionou, depois Edge, Chrome e Chromium). Para fixar um, use `NAVEGADOR=msedge`, `chrome` ou `chromium`.
 
 ---
 
@@ -370,9 +376,9 @@ Cada mensagem tratada vira uma linha em `data/cadastros/bot.jsonl`, com o telefo
 
 ---
 
-## ⏰ Agendamento Automático no Windows
+## ⏰ Agendamento Automático
 
-Para executar a coleta diária automaticamente (ex.: às 17:30 ao término do turno escolar), basta abrir o Painel Web em **⚙️ Configurações → Coleta diária automática no Windows**, escolher o horário e clicar em **⏰ Agendar coleta diária** (você também pode desativar por lá).
+Para executar a coleta diária automaticamente (ex.: às 17:30 ao término do turno escolar), basta abrir o Painel Web em **⚙️ Configurações → Coleta diária automática**, escolher o horário e clicar em **⏰ Agendar coleta diária** (você também pode desativar por lá).
 
 Se preferir pelo terminal:
 ```powershell
@@ -381,6 +387,7 @@ Se preferir pelo terminal:
 .\CostaPresenca.bat --agendar 17:30
 ```
 - O assistente criará uma tarefa no Agendador de Tarefas do Windows (`schtasks`) chamando `CostaPresenca.bat --coleta` todos os dias no horário configurado (sem abrir o navegador).
+- No Linux, o mesmo botão grava uma linha no `crontab` do usuário chamando `costapresenca.sh --coleta` (ou pelo terminal: `./costapresenca.sh --agendar 17:30`). A coleta roda numa tela virtual (`xvfb-run`), sem ninguém logado.
 
 ---
 

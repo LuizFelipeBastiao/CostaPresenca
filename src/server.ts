@@ -284,7 +284,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // Ações deste computador (login institucional do Power BI e agendamento no Windows):
+    // Ações deste computador (login institucional do Power BI e agendamento: schtasks no Windows, crontab no Linux):
     // também restritas ao próprio computador (loopback + cabeçalho do painel).
     if (pathname === "/api/sistema/estado" && method === "GET") {
       const recusa = pedidoDoProprioComputador(req);
@@ -1031,7 +1031,7 @@ function gerarHtmlDashboard(): string {
       <div class="action-bar">
         <div>
           <h2 style="font-size: 16px;">Configurações</h2>
-          <p style="font-size: 13px; color: var(--text-muted);">Valem a partir da próxima atualização do CostaPresenca.bat. Só podem ser alteradas no computador do CostaPresença; o acesso ao painel (abaixo) pode ser trocado de qualquer lugar.</p>
+          <p style="font-size: 13px; color: var(--text-muted);">Valem a partir da próxima coleta. Só podem ser alteradas no computador do CostaPresença; o acesso ao painel (abaixo) pode ser trocado de qualquer lugar.</p>
         </div>
         <button class="btn btn-success" id="btnSalvarConfig" onclick="salvarConfig()">💾 Salvar configurações</button>
       </div>
@@ -1074,7 +1074,7 @@ function gerarHtmlDashboard(): string {
           <div class="form-group">
             <label for="cfgPresenteUrl">Endereço do relatório Presente Estadual</label>
             <input id="cfgPresenteUrl" type="url" placeholder="https://app.powerbi.com/groups/me/apps/...">
-            <small>Abra o relatório no Edge e copie o endereço da barra.</small>
+            <small>Abra o relatório no navegador e copie o endereço da barra.</small>
           </div>
           <div class="form-group">
             <label for="cfgPresenteNome">Título do relatório Presente Estadual</label>
@@ -1151,14 +1151,14 @@ function gerarHtmlDashboard(): string {
           <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
             <label>Sessão institucional do Power BI</label>
             <small style="display: block; margin-bottom: 10px; color: var(--text-muted);">
-              Abre o Microsoft Edge em <code>app.powerbi.com</code> para fazer login e MFA. Quando o Power BI carregar, basta fechar a janela do Edge.
+              Abre o navegador (Edge, Chrome ou Chromium, o que houver) em <code>app.powerbi.com</code> na tela deste computador para fazer login e MFA. Quando o Power BI carregar, basta fechar a janela do navegador.
             </small>
             <button class="btn btn-primary" id="btnLoginPowerBi" type="button" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
             <div id="statusLoginPowerBi" style="margin-top: 8px; font-size: 12.5px; color: #334155;"></div>
           </div>
 
           <div class="form-group" style="padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;">
-            <label for="cfgHorarioColeta">Coleta diária automática no Windows</label>
+            <label for="cfgHorarioColeta">Coleta diária automática</label>
             <small id="statusAgendamento" style="display: block; margin-bottom: 10px; color: var(--text-muted);">Verificando agendamento...</small>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
               <input id="cfgHorarioColeta" type="time" value="17:30" style="width: 120px;">
@@ -1166,7 +1166,7 @@ function gerarHtmlDashboard(): string {
               <button class="btn btn-outline" id="btnRemoverAgendamento" type="button" onclick="desativarAgendamentoDiario()" style="display: none;">Desativar</button>
             </div>
             <small style="display: block; margin-top: 8px; color: var(--text-muted);">
-              Cria a tarefa diária no Windows para coletar e gerar a prévia sozinho (não envia mensagens automaticamente). O PC precisa estar ligado e logado no horário.
+              Agenda a coleta diária neste computador (Agendador de Tarefas no Windows, crontab no Linux) para coletar e gerar a prévia sozinho (não envia mensagens automaticamente). O computador precisa estar ligado no horário.
             </small>
           </div>
         </div>
@@ -1361,7 +1361,7 @@ function gerarHtmlDashboard(): string {
       if (!el || !btn || !info) return;
       if (info.status === "aberto") {
         btn.disabled = true;
-        btn.innerText = "⏳ Aguardando login no Edge...";
+        btn.innerText = "⏳ Aguardando login no navegador...";
         el.style.color = "#1e40af";
         el.innerText = info.mensagem;
       } else if (info.status === "concluido") {
@@ -1394,14 +1394,14 @@ function gerarHtmlDashboard(): string {
 
         if (ag && stAg) {
           if (!ag.suportado) {
-            stAg.innerText = "Agendamento pelo painel disponível apenas no Windows.";
+            stAg.innerText = "Agendamento pelo painel indisponível neste sistema.";
             if (btnAg) btnAg.disabled = true;
             if (btnRem) btnRem.style.display = "none";
           } else if (ag.ativo) {
             const horaTxt = ag.horario || "horário configurado";
             if (ag.horario && inpHora) inpHora.value = ag.horario;
             if (ag.desatualizado) {
-              stAg.innerText = "⚠️ Tarefa antiga (" + horaTxt + ") aponta para um .bat antigo. Clique em Agendar para atualizar.";
+              stAg.innerText = "⚠️ Tarefa antiga (" + horaTxt + ") aponta para um script antigo. Clique em Agendar para atualizar.";
               stAg.style.color = "#b45309";
             } else {
               stAg.innerText = "✅ Ativa: coleta diária agendada para as " + horaTxt + ".";
@@ -1416,7 +1416,7 @@ function gerarHtmlDashboard(): string {
 
           if (ulSituacao && ag.suportado) {
             if (ag.ativo && !ag.desatualizado) {
-              ulSituacao.appendChild(itemSituacao(true, "Coleta diária agendada no Windows para as " + (ag.horario || "?") ));
+              ulSituacao.appendChild(itemSituacao(true, "Coleta diária agendada para as " + (ag.horario || "?") ));
             } else if (ag.ativo && ag.desatualizado) {
               ulSituacao.appendChild(itemSituacao(false, "Tarefa agendada antiga: clique em “Agendar coleta diária” abaixo para atualizar"));
             } else {
@@ -1458,7 +1458,7 @@ function gerarHtmlDashboard(): string {
 
     async function entrarNoPowerBi() {
       mostrarErroConfig("");
-      toast("Abrindo o Microsoft Edge em app.powerbi.com...", 6000);
+      toast("Abrindo o navegador em app.powerbi.com...", 6000);
       try {
         const res = await fetch("/api/sistema/login-powerbi", {
           method: "POST",
@@ -1466,12 +1466,12 @@ function gerarHtmlDashboard(): string {
         });
         const r = await res.json();
         if (!res.ok) {
-          toast("Erro: " + (r.erro || "Não foi possível abrir o Edge."), 8000);
-          mostrarErroConfig(r.erro || "Não foi possível abrir o Edge.");
+          toast("Erro: " + (r.erro || "Não foi possível abrir o navegador."), 8000);
+          mostrarErroConfig(r.erro || "Não foi possível abrir o navegador.");
           return;
         }
         atualizarStatusLoginUi(r.loginPowerBi);
-        toast("Edge aberto! Conclua o login + MFA e feche a janela do Edge quando o Power BI carregar.", 10000);
+        toast("Navegador aberto! Conclua o login + MFA e feche a janela do navegador quando o Power BI carregar.", 10000);
         iniciarAcompanhamentoLogin();
       } catch (e) {
         toast("Erro ao iniciar login do Power BI: " + e.message, 8000);
@@ -1505,7 +1505,7 @@ function gerarHtmlDashboard(): string {
     }
 
     async function desativarAgendamentoDiario() {
-      if (!confirm("Desativar a coleta diária automática no Windows?")) return;
+      if (!confirm("Desativar a coleta diária automática?")) return;
       mostrarErroConfig("");
       const btn = document.getElementById("btnRemoverAgendamento");
       btn.disabled = true;
@@ -1567,7 +1567,7 @@ function gerarHtmlDashboard(): string {
         const r = await (await fetch("/api/cadastro/resumo")).json();
         const aviso = document.getElementById("bilhetesAviso");
         const avisos = [];
-        if (r.semListaDeAlunos) avisos.push("Ainda não há lista de alunos: ela vem da coleta do Power BI. Feche o painel e dê dois cliques no CostaPresenca.bat para atualizar.");
+        if (r.semListaDeAlunos) avisos.push("Ainda não há lista de alunos: ela vem da coleta do Power BI. Rode a coleta (CostaPresenca.bat no Windows, ./costapresenca.sh no Linux) ou aguarde a coleta agendada.");
         if (!r.numeroWhatsappEscola) avisos.push("O número do WhatsApp da escola não está configurado: os bilhetes sairão sem QR code.");
         aviso.innerText = avisos.join(" ");
         aviso.style.display = avisos.length ? "block" : "none";

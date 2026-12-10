@@ -146,7 +146,7 @@ function alunosAtuais(config: NotificacoesConfig) {
   const csv = localizarCsvMaisRecente(dir, config.fontePresenca);
   if (!csv) {
     throw new Error(
-      "Ainda não há lista de alunos. Ela vem da coleta do Power BI: dê dois cliques no CostaPresenca.bat (ou aguarde a atualização agendada)."
+      "Ainda não há lista de alunos. Ela vem da coleta do Power BI: rode o CostaPresenca.bat no Windows ou ./costapresenca.sh no Linux (ou aguarde a coleta agendada)."
     );
   }
   return lerPresencaArquivo(csv).filter(

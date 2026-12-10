@@ -5,10 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import {
   ErroAcaoSistema,
+  MARCADOR_CRON,
   NOME_TAREFA_DIARIA,
   agendarTarefaDiaria,
   consultarAgendamentoDiario,
+  interpretarCrontab,
   interpretarXmlTarefa,
+  montarLinhaCron,
   removerAgendamentoDiario,
   validarHorario,
   type ExecFn
@@ -53,7 +56,7 @@ test("interpretarXmlTarefa extrai horario e detecta tarefa antiga", () => {
 });
 
 test("consultarAgendamentoDiario lida com tarefa existente, ausente e outro sistema", async () => {
-  const foraWindows = await consultarAgendamentoDiario(async () => ({ stdout: "", stderr: "" }), "linux");
+  const foraWindows = await consultarAgendamentoDiario(async () => ({ stdout: "", stderr: "" }), "aix");
   assert.equal(foraWindows.suportado, false);
   assert.equal(foraWindows.ativo, false);
 
@@ -119,4 +122,62 @@ test("removerAgendamentoDiario remove ou informa que nao existia", async () => {
     throw new Error("O sistema não pode encontrar o arquivo especificado.");
   }, "win32");
   assert.equal(ausente.removido, false);
+});
+
+test("montarLinhaCron agenda no horario certo, com aspas e % escapado", () => {
+  const linha = montarLinhaCron("07:05", "/home/escola/Costa Presenca 100%", "/usr/bin:/bin");
+  assert.match(linha, /^5 7 \* \* \* /);
+  assert.ok(linha.endsWith(MARCADOR_CRON));
+  assert.ok(linha.includes("cd '/home/escola/Costa Presenca 100\\%'"));
+  assert.ok(linha.includes("PATH='/usr/bin:/bin' /bin/bash"));
+  assert.ok(linha.includes("costapresenca.sh' --coleta"));
+  assert.throws(() => montarLinhaCron("7:5", "/x"), ErroAcaoSistema);
+
+  const info = interpretarCrontab(`MAILTO=""\n${linha}\n`);
+  assert.equal(info.ativo, true);
+  assert.equal(info.horario, "07:05");
+  assert.equal(info.desatualizado, false);
+  assert.equal(interpretarCrontab(`# ${linha}`).ativo, false);
+});
+
+test("agendamento no Linux preserva as outras linhas do crontab", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cron-"));
+  fs.writeFileSync(path.join(dir, "costapresenca.sh"), "#!/bin/bash\n", "utf8");
+
+  let crontab = "0 3 * * * /usr/bin/backup\n";
+  const exec: ExecFn = async (cmd, args, entrada) => {
+    assert.equal(cmd, "crontab");
+    if (args[0] === "-l") {
+      if (!crontab) throw Object.assign(new Error("crontab saiu com código 1"), { stderr: "no crontab for escola" });
+      return { stdout: crontab, stderr: "" };
+    }
+    crontab = entrada ?? "";
+    return { stdout: "", stderr: "" };
+  };
+
+  const r = await agendarTarefaDiaria("17:30", dir, exec, "linux");
+  assert.equal(r.ativo, true);
+  assert.equal(r.horario, "17:30");
+  await agendarTarefaDiaria("18:00", dir, exec, "linux");
+  assert.equal(crontab.split("\n").filter((l) => l.includes(MARCADOR_CRON)).length, 1);
+  assert.ok(crontab.includes("/usr/bin/backup"));
+
+  const consulta = await consultarAgendamentoDiario(exec, "linux");
+  assert.equal(consulta.suportado, true);
+  assert.equal(consulta.horario, "18:00");
+
+  assert.equal((await removerAgendamentoDiario(exec, "linux")).removido, true);
+  assert.equal(crontab, "0 3 * * * /usr/bin/backup\n");
+  assert.equal((await removerAgendamentoDiario(exec, "linux")).removido, false);
+
+  crontab = "";
+  assert.equal((await consultarAgendamentoDiario(exec, "linux")).ativo, false);
+  await agendarTarefaDiaria("06:00", dir, exec, "linux");
+  assert.equal(interpretarCrontab(crontab).horario, "06:00");
+
+  const semCron: ExecFn = async () => {
+    throw Object.assign(new Error("spawn crontab ENOENT"), { code: "ENOENT" });
+  };
+  assert.equal((await consultarAgendamentoDiario(semCron, "linux")).suportado, false);
+  await assert.rejects(() => agendarTarefaDiaria("06:00", dir, semCron, "linux"), /apt install cron/);
 });
