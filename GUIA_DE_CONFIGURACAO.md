@@ -234,7 +234,7 @@ Dê dois cliques em **`CostaPresenca.bat`**. Além do painel, ele abre duas jane
 
 Para conferir, abra `http://localhost:3001/saude` no navegador: tem que aparecer `ok`.
 
-Só a porta 3001 (bot) vai para a internet. O painel (porta 3000) não passa pelo túnel e não fica exposto na internet. Na rede da escola ele pede usuário e senha: a conta nasce de `PAINEL_USUARIO` e `PAINEL_SENHA` no `.env` e depois é trocada na aba Configurações.
+Só a porta 3001 (bot) vai para a internet. O painel (porta 3000) não passa pelo túnel e não fica exposto na internet. Na rede da escola ele pede usuário e senha: o primeiro acesso é **Admin / oficinapresenca** (ou `PAINEL_USUARIO`/`PAINEL_SENHA` do `.env`) e depois é trocado na aba Configurações. Essa senha padrão só funciona no próprio computador.
 
 ### 5.4 Webhook na Meta
 

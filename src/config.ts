@@ -21,12 +21,17 @@ const reportSchema = z.object({
   enabled: z.boolean().default(false)
 });
 
+/** Como a escola aparece no filtro ESCOLA do Power BI da SEED (ele abrevia o nome). */
+export const ESCOLA_FILTRO_PADRAO = "ARTHUR DA C SILVA";
+/** Padrão antigo: nunca bate com o filtro do Power BI, então é trocado pelo novo ao ler. */
+const ESCOLA_FILTRO_ANTIGO = "ARTHUR DA COSTA E SILVA";
+
 const contextSchema = z.object({
   anoLetivo: z.number().int().min(2020).max(2040).default(new Date().getFullYear()),
   periodo: z.string().default("Todos"),
   nre: z.string().default("FOZ DO IGUACU"),
   municipio: z.string().default("MEDIANEIRA"),
-  escolaNome: z.string().default("ARTHUR DA COSTA E SILVA"),
+  escolaNome: z.string().default(ESCOLA_FILTRO_PADRAO),
   escolaExcluirDefault: z.string().default("ANCHIETA"),
   dataHubDirectory: z.string().default("../DATA_HUB/data")
 }).default({
@@ -34,7 +39,7 @@ const contextSchema = z.object({
   periodo: "Todos",
   nre: "FOZ DO IGUACU",
   municipio: "MEDIANEIRA",
-  escolaNome: "ARTHUR DA COSTA E SILVA",
+  escolaNome: ESCOLA_FILTRO_PADRAO,
   escolaExcluirDefault: "ANCHIETA",
   dataHubDirectory: "../DATA_HUB/data"
 });
@@ -66,7 +71,7 @@ export function interpretarConfig(rawContent: string): AppConfig {
   // Interpolação dinâmica de variáveis de ambiente e padrões
   const ano = process.env.ANO_LETIVO ?? "2026";
   const nre = process.env.NRE ?? "FOZ DO IGUACU";
-  const escola = process.env.ESCOLA_NOME ?? "ARTHUR DA COSTA E SILVA";
+  const escola = process.env.ESCOLA_NOME ?? ESCOLA_FILTRO_PADRAO;
 
   const texto = rawContent
     .replace(/^\uFEFF/, "")
@@ -75,7 +80,11 @@ export function interpretarConfig(rawContent: string): AppConfig {
     .replace(/\$\{ESCOLA\}/g, escola);
 
   const parsed: unknown = JSON.parse(texto);
-  return configSchema.parse(parsed);
+  const config = configSchema.parse(parsed);
+  if (config.context.escolaNome.trim().toUpperCase() === ESCOLA_FILTRO_ANTIGO) {
+    config.context.escolaNome = ESCOLA_FILTRO_PADRAO;
+  }
+  return config;
 }
 
 export function getReport(config: AppConfig, reportId: string): ReportConfig {

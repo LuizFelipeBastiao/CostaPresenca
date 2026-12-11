@@ -23,8 +23,11 @@ import {
   LimiteTentativas,
   Sessoes,
   cookieSessao,
+  SENHA_PADRAO,
+  USUARIO_PADRAO,
   ipCliente,
-  lerCookies
+  lerCookies,
+  pedidoDeFora
 } from "./painel/auth.js";
 import {
   ErroAcaoSistema,
@@ -46,12 +49,18 @@ const sessoes = new Sessoes();
 const limiteLogin = new LimiteTentativas();
 let contaCache: ContaPainel | null = null;
 
-/** A conta do painel. Enquanto não existe, tenta criá-la com PAINEL_USUARIO/PAINEL_SENHA do .env. */
+/**
+ * A conta do painel. Enquanto não existe, é criada com PAINEL_USUARIO/PAINEL_SENHA
+ * do .env ou, se estiverem vazios, com o acesso padrão (Admin / senha padrão).
+ */
 function obterConta(): ContaPainel {
   if (contaCache?.configurada) return contaCache;
   const arquivo = process.env.PAINEL_CONTA_ARQUIVO || ARQUIVO_CONTA_PADRAO;
   try {
-    contaCache = ContaPainel.carregar(arquivo, { usuario: process.env.PAINEL_USUARIO, senha: process.env.PAINEL_SENHA });
+    contaCache = ContaPainel.carregar(arquivo, {
+      usuario: process.env.PAINEL_USUARIO?.trim() || USUARIO_PADRAO,
+      senha: process.env.PAINEL_SENHA || SENHA_PADRAO
+    });
   } catch (err) {
     if (!(err instanceof ErroConta)) throw err;
     console.error(`[LOGIN] PAINEL_USUARIO/PAINEL_SENHA do .env não servem: ${err.message}`);
@@ -66,6 +75,33 @@ function obterCaminhoCsvPresenca(config: NotificacoesConfig): string {
   const arquivo = localizarCsvMaisRecente(dir, config.fontePresenca);
   if (!arquivo) throw new Error(`Nenhum CSV de presença em ${dir}.`);
   return arquivo;
+}
+
+/** Casos para a ficha do Conselho Tutelar, ou null quando ainda não há coleta de presença. */
+function casosConselhoTutelar(config: NotificacoesConfig) {
+  const dir = path.resolve(config.dataDirectory, config.fontePresenca);
+  if (!localizarCsvMaisRecente(dir, config.fontePresenca)) return null;
+  const { alunos, contatos } = processarPlanoAtual(config);
+  return identificarCasosOrgaosCompetentes(alunos, contatos, config.regras.presencaGeralCriticaAbaixoDe);
+}
+
+function escaparHtml(texto: string): string {
+  return texto.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+/** Página simples de aviso, no lugar de um erro técnico, para abas abertas em separado. */
+function paginaAviso(titulo: string, texto: string): string {
+  return `<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escaparHtml(titulo)} | CostaPresença</title></head>
+<body style="font-family: 'Segoe UI', system-ui, sans-serif; background: #f8fafc; color: #0f172a; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 20px; margin: 0;">
+  <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px; max-width: 520px; box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.08);">
+    <h1 style="font-size: 20px; margin: 0 0 10px;">ℹ️ ${escaparHtml(titulo)}</h1>
+    <p style="font-size: 15px; line-height: 1.5; color: #334155; margin: 0 0 20px;">${escaparHtml(texto)}</p>
+    <a href="/" style="display: inline-block; background: #1e40af; color: #fff; text-decoration: none; padding: 9px 16px; border-radius: 6px; font-weight: 600; font-size: 14px;">← Voltar ao painel</a>
+  </div>
+</body>
+</html>`;
 }
 
 function processarPlanoAtual(config: NotificacoesConfig) {
@@ -118,11 +154,9 @@ const NOMES_LOCAIS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
  * mandar sem preflight, e o preflight não libera esse cabeçalho).
  */
 function pedidoDoProprioComputador(req: http.IncomingMessage): string | null {
-  const remoto = req.socket.remoteAddress ?? "";
   // O proxy reverso e o túnel rodam na própria VM e chegam por loopback; quem passou
-  // por eles vem de fora e traz algum destes cabeçalhos.
-  const veioDeProxy = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"].some(h => req.headers[h] !== undefined);
-  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remoto) || veioDeProxy) {
+  // por eles vem de fora e traz algum cabeçalho de proxy.
+  if (pedidoDeFora(req)) {
     return "As configurações só podem ser vistas e alteradas no computador onde o CostaPresença está instalado.";
   }
   const host = String(req.headers.host ?? "");
@@ -229,6 +263,12 @@ const server = http.createServer(async (req, res) => {
         return responderJson(res, 401, { erro: "Usuário ou senha incorretos." });
       }
       limiteLogin.limpar(ip);
+      if (conta.usaSenhaPadrao && pedidoDeFora(req)) {
+        console.warn(`[LOGIN] Entrada de ${ip} recusada: a conta ainda usa a senha padrão.`);
+        return responderJson(res, 403, {
+          erro: "Por segurança, a senha padrão só funciona no computador do CostaPresença. Entre por lá, troque a senha em ⚙️ Configurações e depois use a nova senha aqui."
+        });
+      }
       sessoes.encerrar(token);
       const novo = sessoes.criar(conta.usuario!);
       res.setHeader("Set-Cookie", cookieSessao(req, novo, Math.floor(sessoes.duracaoMaximaMs / 1000)));
@@ -253,7 +293,8 @@ const server = http.createServer(async (req, res) => {
       return responderJson(res, 200, {
         usuario: conta.usuario,
         atualizadoEm: conta.atualizadoEm,
-        senhaInicialNoEnv: Boolean(process.env.PAINEL_SENHA)
+        senhaPadrao: conta.usaSenhaPadrao,
+        senhaInicialNoEnv: Boolean(process.env.PAINEL_SENHA) && process.env.PAINEL_SENHA !== SENHA_PADRAO
       });
     }
 
@@ -613,9 +654,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 6. Notificação Oficial do Conselho Tutelar (HTML para Impressão)
+    if (pathname === "/api/conselho-tutelar/resumo" && method === "GET") {
+      const r = casosConselhoTutelar(config);
+      return responderJson(res, 200, {
+        dadosPresentes: r !== null,
+        totalCasos: r?.length ?? 0,
+        limite: config.regras.presencaGeralCriticaAbaixoDe
+      });
+    }
+
     if (pathname === "/conselho-tutelar" && method === "GET") {
-      const { alunos, contatos } = processarPlanoAtual(config);
-      const casos = identificarCasosOrgaosCompetentes(alunos, contatos, config.regras.presencaGeralCriticaAbaixoDe);
+      const casos = casosConselhoTutelar(config);
+      if (casos === null) {
+        return responderHtml(res, 200, paginaAviso(
+          "Ainda não há dados para a ficha",
+          "Nenhuma coleta do Power BI foi feita neste computador, então não há alunos para avaliar. Volte ao painel, clique em “🔄 Atualizar dados” e, quando terminar, emita a ficha de novo."
+        ));
+      }
+      if (casos.length === 0) {
+        return responderHtml(res, 200, paginaAviso(
+          "Nenhum aluno precisa de ficha agora",
+          `Nenhum aluno está com frequência geral abaixo de ${config.regras.presencaGeralCriticaAbaixoDe}% ou com os outros critérios de encaminhamento ao Conselho Tutelar na última coleta.`
+        ));
+      }
 
       const html = gerarHtmlNotificacaoConselhoTutelar({
         escolaNome: config.escola.nome,
@@ -860,10 +921,17 @@ function gerarHtmlDashboard(): string {
     .verificacao { border: 1px solid #cbd5e1; border-left: 6px solid #94a3b8; background: #f1f5f9; border-radius: 12px; padding: 18px 20px; margin-bottom: 20px; }
     .verificacao.ok { border-color: #86efac; border-left-color: #16a34a; background: #f0fdf4; }
     .verificacao.pendente { border-color: #fcd34d; border-left-color: #d97706; background: #fffbeb; }
-    .verificacao-cab { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    .verificacao-cab { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; width: 100%; background: none; border: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+    .verificacao-cab:disabled { cursor: default; }
+    .verificacao-seta { flex: none; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #fff; border: 1px solid var(--border); transition: transform 0.2s ease; }
+    .verificacao-seta::before { content: ""; width: 7px; height: 7px; border-right: 2px solid #334155; border-bottom: 2px solid #334155; transform: translateX(-1px) rotate(-45deg); }
+    .verificacao.aberta .verificacao-seta { transform: rotate(90deg); }
+    .verificacao-cab:disabled .verificacao-seta { visibility: hidden; }
+    .verificacao .situacao-lista { display: none; margin-top: 14px; }
+    .verificacao.aberta .situacao-lista { display: grid; }
     .verificacao-icone { font-size: 30px; line-height: 1; }
-    .verificacao-cab h3 { font-size: 16px; }
-    .verificacao-cab p { font-size: 13px; color: var(--text-muted); }
+    .verificacao-titulo { display: block; font-size: 16px; font-weight: 700; }
+    .verificacao-dica { display: block; font-size: 13px; color: var(--text-muted); }
     .verificacao-placar { margin-left: auto; font-weight: 800; font-size: 13px; padding: 6px 12px; border-radius: 999px; background: #fff; border: 1px solid var(--border); white-space: nowrap; }
     .conta-card { max-width: 640px; }
     .conta-campos { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
@@ -922,6 +990,10 @@ function gerarHtmlDashboard(): string {
   </nav>
 
   <main>
+    <div id="avisoSenhaPadrao" style="display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; padding: 10px 16px; border-radius: 10px; background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; font-size: 13.5px;">
+      <span>🔑 O painel ainda usa a <b>senha padrão</b>. Ela só funciona neste computador; troque-a para liberar o acesso pelo link público.</span>
+      <button class="btn btn-outline" type="button" style="padding: 5px 12px; font-size: 13px;" onclick="irParaConta()">Trocar senha</button>
+    </div>
     <div class="coleta-andamento" id="coletaAndamento">
       <div class="coleta-cab">
         <div class="girando" id="coletaGirando"></div>
@@ -968,7 +1040,7 @@ function gerarHtmlDashboard(): string {
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
           <button class="btn btn-outline btn-atualizar-dados" onclick="atualizarDados()" title="Busca os dados mais recentes no Power BI e refaz a prévia (não envia mensagens)">🔄 Atualizar dados</button>
           <button class="btn btn-primary" onclick="abrirModalDisparo()">🚀 Disparar Mensagens aos Pais</button>
-          <a class="btn btn-outline" href="/conselho-tutelar" target="_blank">📋 Emitir Ficha do Conselho Tutelar</a>
+          <button class="btn btn-outline" type="button" onclick="emitirFichaConselho()">📋 Emitir Ficha do Conselho Tutelar</button>
           <button class="btn btn-outline" onclick="entrarNoPowerBi()">🔑 Entrar no Power BI</button>
         </div>
       </div>
@@ -1019,7 +1091,7 @@ function gerarHtmlDashboard(): string {
           <p style="font-size: 13px; color: var(--text-muted);">Estudantes que demandam intervenção pedagógica ou notificação ao Conselho Tutelar.</p>
         </div>
         <div>
-          <a class="btn btn-primary" href="/conselho-tutelar" target="_blank">🖨️ Imprimir Ficha FICAI / Conselho Tutelar</a>
+          <button class="btn btn-primary" type="button" onclick="emitirFichaConselho()">🖨️ Imprimir Ficha FICAI / Conselho Tutelar</button>
         </div>
       </div>
 
@@ -1147,14 +1219,15 @@ function gerarHtmlDashboard(): string {
       </div>
 
       <div class="verificacao" id="cfgVerificacao">
-        <div class="verificacao-cab">
+        <button type="button" class="verificacao-cab" id="cfgVerifCab" onclick="alternarVerificacao()" aria-expanded="false" aria-controls="cfgSituacao">
+          <span class="verificacao-seta" aria-hidden="true"></span>
           <span class="verificacao-icone" id="cfgVerifIcone">🔎</span>
-          <div>
-            <h3 id="cfgVerifTitulo">Verificando este computador...</h3>
-            <p>Só consulta. Senhas e tokens continuam no arquivo .env e nunca aparecem aqui.</p>
-          </div>
+          <span>
+            <span class="verificacao-titulo" id="cfgVerifTitulo">Verificando este computador...</span>
+            <span class="verificacao-dica" id="cfgVerifDica">Clique para ver os detalhes.</span>
+          </span>
           <span class="verificacao-placar" id="cfgVerifPlacar"></span>
-        </div>
+        </button>
         <ul class="situacao-lista" id="cfgSituacao"><li>Carregando...</li></ul>
       </div>
 
@@ -1381,10 +1454,13 @@ function gerarHtmlDashboard(): string {
         document.getElementById("headerUsuario").innerText = r.usuario ? "👤 " + r.usuario : "";
         document.getElementById("contaUsuario").value = r.usuario || "";
         const aviso = document.getElementById("contaAviso");
-        aviso.innerText = r.senhaInicialNoEnv
-          ? "A senha inicial ainda está escrita no arquivo .env (PAINEL_SENHA). Depois de trocar a senha aqui, apague as linhas PAINEL_USUARIO e PAINEL_SENHA de lá."
-          : "";
-        aviso.style.display = r.senhaInicialNoEnv ? "block" : "none";
+        aviso.innerText = r.senhaPadrao
+          ? "Você está usando a senha padrão, que está publicada no GitHub. Ela só funciona neste computador: para entrar pelo link público, troque a senha aqui."
+          : r.senhaInicialNoEnv
+            ? "A senha inicial ainda está escrita no arquivo .env (PAINEL_SENHA). Depois de trocar a senha aqui, apague as linhas PAINEL_USUARIO e PAINEL_SENHA de lá."
+            : "";
+        aviso.style.display = aviso.innerText ? "block" : "none";
+        document.getElementById("avisoSenhaPadrao").style.display = r.senhaPadrao ? "flex" : "none";
       } catch (e) {
         console.error(e);
       }
@@ -1442,6 +1518,35 @@ function gerarHtmlDashboard(): string {
       if (abaId === "aba-config") { carregarConfig(); carregarConta(); }
     }
 
+    // Confere antes se há o que imprimir, para não abrir uma aba vazia ou com erro.
+    async function emitirFichaConselho() {
+      try {
+        const res = await fetch("/api/conselho-tutelar/resumo");
+        const r = await res.json();
+        if (!res.ok) { toast("Não foi possível conferir os dados: " + (r.erro || res.status), 7000); return; }
+        if (!r.dadosPresentes) {
+          toast("Ainda não há coleta do Power BI. Clique em “🔄 Atualizar dados” e emita a ficha quando terminar.", 8000);
+          return;
+        }
+        if (r.totalCasos === 0) {
+          toast("Nenhum aluno precisa de ficha do Conselho Tutelar na última coleta (frequência geral abaixo de " + r.limite + "%).", 8000);
+          return;
+        }
+        if (!window.open("/conselho-tutelar", "_blank")) location.href = "/conselho-tutelar";
+      } catch (e) {
+        toast("Não foi possível conferir os dados: " + e.message, 7000);
+      }
+    }
+
+    function irParaConta() {
+      trocarAba("aba-config");
+      setTimeout(() => {
+        const campo = document.getElementById("contaNovaSenha");
+        campo.scrollIntoView({ behavior: "smooth", block: "center" });
+        campo.focus({ preventScroll: true });
+      }, 400);
+    }
+
     const CAMPOS_CONFIG = {
       cfgEscolaNome: ["powerbi", "escolaNome"], cfgNre: ["powerbi", "nre"], cfgMunicipio: ["powerbi", "municipio"],
       cfgEscolaMsg: ["escola", "nome"], cfgTelefone: ["escola", "telefoneContato"], cfgWhatsapp: ["escola", "numeroWhatsappEscola"],
@@ -1467,8 +1572,20 @@ function gerarHtmlDashboard(): string {
     }
 
     // Resume a verificação no topo da aba: verde se tudo ok, âmbar se falta algo.
+    // A lista começa fechada: só o resumo numa linha; a seta abre os itens.
+    function alternarVerificacao(abrir) {
+      const caixa = document.getElementById("cfgVerificacao");
+      const aberta = typeof abrir === "boolean" ? abrir : !caixa.classList.contains("aberta");
+      caixa.classList.toggle("aberta", aberta);
+      document.getElementById("cfgVerifCab").setAttribute("aria-expanded", String(aberta));
+      document.getElementById("cfgVerifDica").innerText = aberta
+        ? "Só consulta. Senhas e tokens continuam no arquivo .env e nunca aparecem aqui."
+        : "Clique para ver os detalhes.";
+    }
+
     function atualizarVerificacao(bloqueada) {
       const caixa = document.getElementById("cfgVerificacao");
+      const aberta = caixa.classList.contains("aberta");
       const titulo = document.getElementById("cfgVerifTitulo");
       const icone = document.getElementById("cfgVerifIcone");
       const placar = document.getElementById("cfgVerifPlacar");
@@ -1478,11 +1595,15 @@ function gerarHtmlDashboard(): string {
         titulo.innerText = "A verificação só aparece no computador do CostaPresença";
         placar.innerText = "";
         document.getElementById("cfgSituacao").innerHTML = "";
+        document.getElementById("cfgVerifCab").disabled = true;
+        document.getElementById("cfgVerifDica").innerText = "";
         return;
       }
+      document.getElementById("cfgVerifCab").disabled = false;
       const ok = document.querySelectorAll("#cfgSituacao li.ok").length;
       const pendentes = document.querySelectorAll("#cfgSituacao li.pendente").length;
-      caixa.className = "verificacao " + (pendentes === 0 ? "ok" : "pendente");
+      caixa.className = "verificacao " + (pendentes === 0 ? "ok" : "pendente") + (aberta ? " aberta" : "");
+      alternarVerificacao(aberta);
       icone.innerText = pendentes === 0 ? "✅" : "⚠️";
       titulo.innerText = pendentes === 0
         ? "Tudo pronto neste computador"

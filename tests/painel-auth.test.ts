@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ContaPainel, ErroConta, LimiteTentativas, Sessoes } from "../src/painel/auth.js";
+import { ContaPainel, ErroConta, LimiteTentativas, SENHA_PADRAO, Sessoes, USUARIO_PADRAO, pedidoDeFora } from "../src/painel/auth.js";
 
 function arquivoTemporario(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cp-conta-")), "painel", "conta.json");
@@ -95,4 +95,22 @@ test("limite: bloqueia depois de 5 erros e libera depois do prazo", () => {
   assert.equal(l.bloqueado("5.6.7.8"), 0);
   agora = 30_001;
   assert.equal(l.bloqueado("1.2.3.4"), 0);
+});
+
+test("conta: sem nada no .env, nasce com o acesso padrão e marca que usa a senha padrão", () => {
+  const conta = ContaPainel.carregar(arquivoTemporario(), { usuario: USUARIO_PADRAO, senha: SENHA_PADRAO });
+  assert.equal(conta.autenticar("admin", SENHA_PADRAO), true);
+  assert.equal(conta.usaSenhaPadrao, true);
+  assert.throws(() => conta.alterar(SENHA_PADRAO, "Admin", SENHA_PADRAO), /diferente da senha padrão/);
+  conta.alterar(SENHA_PADRAO, "Admin", "outra-senha-9");
+  assert.equal(conta.usaSenhaPadrao, false);
+});
+
+test("pedidoDeFora: loopback sem proxy é local; com cabeçalho de proxy ou IP remoto é de fora", () => {
+  const req = (remoteAddress: string, headers: Record<string, string> = {}) =>
+    ({ socket: { remoteAddress }, headers }) as unknown as import("node:http").IncomingMessage;
+  assert.equal(pedidoDeFora(req("127.0.0.1")), false);
+  assert.equal(pedidoDeFora(req("::1")), false);
+  assert.equal(pedidoDeFora(req("127.0.0.1", { "x-forwarded-for": "8.8.8.8" })), true);
+  assert.equal(pedidoDeFora(req("192.168.0.10")), true);
 });

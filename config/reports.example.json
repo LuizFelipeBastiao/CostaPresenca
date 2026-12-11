@@ -7,6 +7,11 @@
   "maxRows": 10000,
   "maxScrolls": 250,
   "settleMs": 1500,
+  "context": {
+    "nre": "FOZ DO IGUACU",
+    "municipio": "MEDIANEIRA",
+    "escolaNome": "ARTHUR DA C SILVA"
+  },
   "reports": [
     {
       "id": "presente-estadual",

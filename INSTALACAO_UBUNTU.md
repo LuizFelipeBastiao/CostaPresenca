@@ -79,7 +79,7 @@ nano .env
 ```
 
 - `PAINEL_HOST=127.0.0.1` (o painel só fica visível dentro da VM; o acesso de fora passa pelo proxy ou túnel da seção 7).
-- `PAINEL_USUARIO` e `PAINEL_SENHA` (pelo menos 8 caracteres), se `data/painel/conta.json` não veio do computador antigo.
+- `PAINEL_USUARIO` e `PAINEL_SENHA` só se quiser outra conta inicial: sem eles, o painel nasce com **Admin / oficinapresenca**. Essa senha padrão é pública e só entra pelo próprio computador; o link público só aceita login depois de trocá-la em ⚙️ Configurações.
 - Os segredos do WhatsApp, como no Windows.
 
 Depois, **na área de trabalho da VM** (xrdp/VNC), abra um terminal e rode:

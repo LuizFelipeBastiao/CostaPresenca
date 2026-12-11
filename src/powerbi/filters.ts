@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright";
-import type { ReportConfig, SchoolContext } from "../config.js";
+import { ESCOLA_FILTRO_PADRAO, type ReportConfig, type SchoolContext } from "../config.js";
 
 /**
  * Clica dinamicamente em um botão de bookmark ou ação no Power BI (ex: TURMA, MAPA, REDE, ESCOLA)
@@ -96,7 +96,7 @@ export async function unlockBookmarkAndScope(
   context: Partial<SchoolContext> = {}
 ): Promise<void> {
   const nreAlvo = context.nre ?? "FOZ DO IGUACU";
-  const escolaAlvo = context.escolaNome ?? "ARTHUR DA COSTA E SILVA";
+  const escolaAlvo = context.escolaNome ?? ESCOLA_FILTRO_PADRAO;
   const escolaExcluir = context.escolaExcluirDefault ?? "ANCHIETA";
 
   const escolaCombo = () => page.getByRole("combobox", { name: "ESCOLA", exact: true }).filter({ visible: true });

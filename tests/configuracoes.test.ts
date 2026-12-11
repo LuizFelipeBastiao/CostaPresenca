@@ -41,7 +41,7 @@ test("configurações: salva os campos editáveis e preserva o resto dos arquivo
   const r = salvarConfiguracoes(
     raiz,
     entrada(raiz, (c) => {
-      c.powerbi.escolaNome = "ARTHUR DA C SILVA";
+      c.powerbi.escolaNome = "ESCOLA TESTE"; // o modelo já vem com ARTHUR DA C SILVA
       c.powerbi.aprendizagem.url = "https://app.powerbi.com/groups/me/reports/xyz";
       c.escola.nome = "Colégio Teste";
       c.escola.numeroWhatsappEscola = "(45) 99999-1234";
@@ -53,7 +53,7 @@ test("configurações: salva os campos editáveis e preserva o resto dos arquivo
   assert.ok(r.alterados.includes("Queda mínima"));
 
   const local = lerJson(raiz, "local.json");
-  assert.equal(local.context.escolaNome, "ARTHUR DA C SILVA");
+  assert.equal(local.context.escolaNome, "ESCOLA TESTE");
   assert.equal(local.maxRows, 10000); // campo não editável continua lá
   assert.deepEqual(local.reports.map((x: any) => x.id), ["presente-estadual", "aprendizagem-parana"]);
   assert.equal(local.reports[1].enabled, false);
@@ -65,7 +65,7 @@ test("configurações: salva os campos editáveis e preserva o resto dos arquivo
   assert.ok(notif.modelos === undefined || typeof notif.modelos === "object");
 
   const relido = lerConfiguracoes(raiz).valores;
-  assert.equal(relido.powerbi.escolaNome, "ARTHUR DA C SILVA");
+  assert.equal(relido.powerbi.escolaNome, "ESCOLA TESTE");
   assert.equal(relido.avisos.fonteContatos, "planilha");
   assert.deepEqual(salvarConfiguracoes(raiz, relido).alterados, []);
 

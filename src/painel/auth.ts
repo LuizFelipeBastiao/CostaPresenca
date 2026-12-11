@@ -12,6 +12,13 @@ import type http from "node:http";
 export const COOKIE_SESSAO = "cp_sessao";
 export const ARQUIVO_CONTA_PADRAO = "data/painel/conta.json";
 export const SENHA_MINIMA = 8;
+/**
+ * Acesso padrão de toda instalação nova (também em .env.example). Como está no
+ * GitHub, que é público, ele só entra pelo próprio computador: pelo link público
+ * o login é recusado até alguém trocar a senha (ver `usaSenhaPadrao`).
+ */
+export const USUARIO_PADRAO = "Admin";
+export const SENHA_PADRAO = "oficinapresenca";
 const SENHA_MAXIMA = 200;
 const SCRYPT = { N: 16384, r: 8, p: 1 } as const;
 const TAMANHO_HASH = 64;
@@ -47,10 +54,11 @@ export function validarUsuario(usuario: unknown): string {
   return u;
 }
 
-export function validarSenhaNova(senha: unknown): string {
+export function validarSenhaNova(senha: unknown, aceitarPadrao = false): string {
   const s = typeof senha === "string" ? senha : "";
   if (s.length < SENHA_MINIMA) throw new ErroConta(`A senha precisa ter pelo menos ${SENHA_MINIMA} caracteres.`);
   if (s.length > SENHA_MAXIMA) throw new ErroConta("Senha longa demais.");
+  if (!aceitarPadrao && s === SENHA_PADRAO) throw new ErroConta("Escolha uma senha diferente da senha padrão.");
   return s;
 }
 
@@ -76,7 +84,7 @@ export class ContaPainel {
     }
     const conta = new ContaPainel(caminho, null);
     if (inicial?.usuario?.trim() && inicial.senha) {
-      conta.gravar(criarRegistro(validarUsuario(inicial.usuario), validarSenhaNova(inicial.senha)));
+      conta.gravar(criarRegistro(validarUsuario(inicial.usuario), validarSenhaNova(inicial.senha, true)));
     }
     return conta;
   }
@@ -121,12 +129,26 @@ export class ContaPainel {
     }
   }
 
+  private senhaPadraoCache: boolean | null = null;
+
+  /** A conta ainda usa a senha padrão (pública)? */
+  get usaSenhaPadrao(): boolean {
+    if (!this.registro) return false;
+    if (this.senhaPadraoCache === null) {
+      const calculado = hashSenha(SENHA_PADRAO, Buffer.from(this.registro.sal, "hex"));
+      const esperado = Buffer.from(this.registro.hash, "hex");
+      this.senhaPadraoCache = esperado.length === calculado.length && crypto.timingSafeEqual(esperado, calculado);
+    }
+    return this.senhaPadraoCache;
+  }
+
   private gravar(registro: ContaArmazenada): void {
     fs.mkdirSync(path.dirname(this.arquivo), { recursive: true });
     const tmp = `${this.arquivo}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(registro, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, this.arquivo);
     this.registro = registro;
+    this.senhaPadraoCache = null;
   }
 }
 
@@ -239,6 +261,16 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 export function conexaoLocal(req: http.IncomingMessage): boolean {
   return LOOPBACK.has(req.socket.remoteAddress ?? "");
+}
+
+const CABECALHOS_DE_PROXY = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"];
+
+/**
+ * O pedido veio de fora deste computador? O proxy reverso e o túnel rodam na
+ * própria máquina e chegam por loopback, mas trazem algum cabeçalho de proxy.
+ */
+export function pedidoDeFora(req: http.IncomingMessage): boolean {
+  return !conexaoLocal(req) || CABECALHOS_DE_PROXY.some((h) => req.headers[h] !== undefined);
 }
 
 /**
