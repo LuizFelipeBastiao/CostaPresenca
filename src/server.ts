@@ -14,7 +14,7 @@ import { emailValido, mascararEmail, mascararTelefone, normalizarTelefone } from
 import { identificarCasosOrgaosCompetentes, gerarHtmlNotificacaoConselhoTutelar } from "./notificacoes/orgaos.js";
 import { consolidateMetrics } from "./consolidate.js";
 import { gerarBilhetes, resumoCadastros } from "./cadastro/cli.js";
-import { ErroConfiguracao, lerConfiguracoes, salvarConfiguracoes } from "./configuracoes.js";
+import { consultarNgrok, ErroConfiguracao, lerConfiguracoes, lerWhatsapp, revelarWhatsapp, salvarConfiguracoes, salvarWhatsapp } from "./configuracoes.js";
 import {
   ARQUIVO_CONTA_PADRAO,
   COOKIE_SESSAO,
@@ -335,6 +335,40 @@ const server = http.createServer(async (req, res) => {
         const r = salvarConfiguracoes(process.cwd(), await lerCorpoLimitado(req));
         console.log(`[CONFIGURACOES] Salvas pelo painel: ${r.alterados.join(", ") || "nenhuma mudança"}.`);
         return responderJson(res, 200, { sucesso: true, ...r });
+      } catch (err) {
+        if (err instanceof ErroConfiguracao) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
+    // Dados da API do WhatsApp no .env: só no próprio computador, como as outras configurações.
+    // Os segredos nunca voltam ao navegador (só "preenchido"); campo em branco mantém o valor.
+    if (pathname === "/api/configuracoes/whatsapp" && (method === "GET" || method === "POST")) {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        if (method === "GET") {
+          return responderJson(res, 200, { campos: lerWhatsapp(process.cwd()), ngrok: await consultarNgrok(process.cwd()) });
+        }
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+          return responderJson(res, 415, { erro: "Formato não suportado." });
+        }
+        const r = salvarWhatsapp(process.cwd(), await lerCorpoLimitado(req));
+        console.log(`[CONFIGURACOES] WhatsApp salvo pelo painel: ${r.alterados.join(", ") || "nenhuma mudança"}.`);
+        return responderJson(res, 200, { sucesso: true, ...r, campos: lerWhatsapp(process.cwd()) });
+      } catch (err) {
+        if (err instanceof ErroConfiguracao) return responderJson(res, 400, { erro: err.message });
+        throw err;
+      }
+    }
+
+    // 👁️ do card WhatsApp: devolve um valor salvo, só para quem está no próprio computador.
+    if (pathname === "/api/configuracoes/whatsapp/revelar" && method === "POST") {
+      const recusa = pedidoDoProprioComputador(req);
+      if (recusa) return responderJson(res, 403, { erro: recusa });
+      try {
+        const corpo = (await lerCorpoLimitado(req)) as { campo?: unknown } | null;
+        return responderJson(res, 200, { valor: revelarWhatsapp(process.cwd(), corpo?.campo) });
       } catch (err) {
         if (err instanceof ErroConfiguracao) return responderJson(res, 400, { erro: err.message });
         throw err;
@@ -933,7 +967,22 @@ function gerarHtmlDashboard(): string {
     .verificacao-titulo { display: block; font-size: 16px; font-weight: 700; }
     .verificacao-dica { display: block; font-size: 13px; color: var(--text-muted); }
     .verificacao-placar { margin-left: auto; font-weight: 800; font-size: 13px; padding: 6px 12px; border-radius: 999px; background: #fff; border: 1px solid var(--border); white-space: nowrap; }
-    .conta-card { max-width: 640px; }
+    .wa-card { grid-column: 1 / -1; }
+    .wa-partes { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; margin-bottom: 14px; }
+    .wa-parte { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 4px; background: #f8fafc; }
+    .wa-parte h4 { margin: 0 0 4px; font-size: 14.5px; color: #1e293b; }
+    .wa-parte > p { margin: 0 0 12px; font-size: 12.5px; color: var(--text-muted); }
+    .wa-ngrok { margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; background: #fef3c7; color: #92400e; }
+    .wa-ngrok.ok { background: #dcfce7; color: #166534; }
+    .wa-ngrok code { word-break: break-all; font-size: 12.5px; }
+    .wa-rotulo { display: flex; align-items: center; gap: 8px; }
+    .wa-chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #92400e; }
+    .wa-chip.ok { background: #dcfce7; color: #166534; }
+    .wa-linha { display: flex; gap: 6px; }
+    .wa-linha input { flex: 1; min-width: 0; }
+    .wa-linha .btn { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+    .wa-gerado { display: none; margin-top: 6px; padding: 8px 10px; border-radius: 6px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 12.5px; }
+    .wa-gerado code { font-size: 13px; word-break: break-all; }
     .conta-campos { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
     .conta-campos .inteiro { grid-column: 1 / -1; }
     .fab-config { position: fixed; right: 24px; bottom: 24px; width: 58px; height: 58px; border-radius: 50%; background: var(--escola-azul); color: #fff; font-size: 26px; border: 3px solid var(--escola-verde); box-shadow: 0 8px 20px rgb(0 0 0 / 0.25); cursor: pointer; z-index: 90; display: flex; align-items: center; justify-content: center; transition: transform 0.2s ease; }
@@ -1326,6 +1375,69 @@ function gerarHtmlDashboard(): string {
           <label class="form-check"><input type="checkbox" id="cfgAprovacao"><span>Cadastros pelo bot ficam pendentes até a secretaria aprovar<br><small style="color: var(--text-muted);">O bot passa a seguir essa opção depois de reiniciado.</small></span></label>
         </div>
 
+        <div class="config-card wa-card">
+          <div class="card-cab">
+            <span class="card-icone ic-verde">💬</span>
+            <div>
+              <h3>WhatsApp (API da Meta)</h3>
+              <p>Dados do app em developers.facebook.com → seu app → WhatsApp → API Setup. Ficam no arquivo .env deste computador. Use 👁️ para ver o que está salvo; campo em branco mantém o valor atual.</p>
+            </div>
+          </div>
+          <div class="wa-partes">
+            <div class="wa-parte">
+              <h4>📤 Envio das mensagens</h4>
+              <p>Usado pelos avisos de falta e pelas respostas do bot. Fica em WhatsApp → API Setup.</p>
+              <div class="form-group">
+                <label class="wa-rotulo" for="waPhoneNumberId">Phone Number ID <span class="wa-chip" id="waChip-phoneNumberId">vazio</span></label>
+                <input id="waPhoneNumberId" type="text" inputmode="numeric" autocomplete="off" placeholder="ex.: 123456789012345">
+                <small>Identifica o número que envia as mensagens.</small>
+              </div>
+              <div class="form-group">
+                <label class="wa-rotulo" for="waToken">Token de acesso <span class="wa-chip" id="waChip-token">vazio</span></label>
+                <div class="wa-linha">
+                  <input id="waToken" type="password" autocomplete="new-password" placeholder="cole o token">
+                  <button class="btn btn-outline" type="button" title="Mostrar/ocultar" onclick="mostrarCampoWa('token', this)">👁️</button>
+                </div>
+                <small>Use o token permanente de um System User (o temporário vence em 24 h).</small>
+              </div>
+              <div class="form-group">
+                <label class="wa-rotulo" for="waWabaId">WhatsApp Business Account ID <span class="wa-chip" id="waChip-wabaId">vazio</span></label>
+                <input id="waWabaId" type="text" inputmode="numeric" autocomplete="off" placeholder="opcional">
+                <small>Opcional: serve para conferir se o modelo de mensagem foi aprovado.</small>
+              </div>
+            </div>
+
+            <div class="wa-parte">
+              <h4>🤖 Bot de cadastro (webhook pelo ngrok)</h4>
+              <p>Para as mensagens dos pais chegarem ao bot. Na Meta: WhatsApp → Configuration → Webhook.</p>
+              <div class="wa-ngrok" id="waNgrok">Verificando o ngrok...</div>
+              <div class="form-group">
+                <label class="wa-rotulo" for="waVerifyToken">Verify token <span class="wa-chip" id="waChip-verifyToken">vazio</span></label>
+                <div class="wa-linha">
+                  <input id="waVerifyToken" type="password" autocomplete="new-password" placeholder="uma senha que vocês inventam">
+                  <button class="btn btn-outline" type="button" title="Mostrar/ocultar" onclick="mostrarCampoWa('verifyToken', this)">👁️</button>
+                  <button class="btn btn-outline" type="button" onclick="gerarVerifyToken()">🎲 Gerar</button>
+                </div>
+                <small>O mesmo texto vai no campo “Verify token” do webhook, na Meta.</small>
+                <div class="wa-gerado" id="waGerado">Copie e cole na Meta antes de sair desta tela: <code id="waGeradoTexto"></code></div>
+              </div>
+              <div class="form-group">
+                <label class="wa-rotulo" for="waAppSecret">App Secret <span class="wa-chip" id="waChip-appSecret">vazio</span></label>
+                <div class="wa-linha">
+                  <input id="waAppSecret" type="password" autocomplete="new-password" placeholder="cole a chave secreta do app">
+                  <button class="btn btn-outline" type="button" title="Mostrar/ocultar" onclick="mostrarCampoWa('appSecret', this)">👁️</button>
+                </div>
+                <small>App settings → Basic → App secret. O bot recusa mensagens sem essa assinatura.</small>
+              </div>
+            </div>
+          </div>
+          <div id="waErro" style="display:none; margin-bottom: 12px; color: var(--danger); font-size: 13px;"></div>
+          <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+            <button class="btn btn-success" id="btnSalvarWa" type="button" onclick="salvarWhatsapp()">💾 Salvar dados do WhatsApp</button>
+            <small style="color: var(--text-muted);">Depois de salvar, reinicie o bot para ele usar os dados novos (na VM: <code>systemctl --user restart costapresenca-bot</code>).</small>
+          </div>
+        </div>
+
         <div class="config-card">
           <div class="card-cab">
             <span class="card-icone ic-roxo">🖥️</span>
@@ -1356,9 +1468,8 @@ function gerarHtmlDashboard(): string {
             </small>
           </div>
         </div>
-      </div>
 
-      <div class="config-card conta-card">
+        <div class="config-card conta-card">
         <div class="card-cab">
           <span class="card-icone ic-cinza">🔒</span>
           <div><h3>Acesso ao painel</h3><p>Usuário e senha para entrar no painel. Ao salvar, quem estiver conectado em outro navegador precisa entrar de novo.</p></div>
@@ -1380,6 +1491,7 @@ function gerarHtmlDashboard(): string {
         </div>
         <div id="contaErro" style="display:none; margin-bottom: 12px; color: var(--danger); font-size: 13px;"></div>
         <button class="btn btn-primary" id="btnSalvarConta" onclick="salvarConta()">🔒 Salvar acesso</button>
+        </div>
       </div>
     </section>
   </main>
@@ -1515,7 +1627,7 @@ function gerarHtmlDashboard(): string {
       if (abaId === "aba-busca-ativa") carregarBuscaAtiva();
       if (abaId === "aba-historico") carregarHistorico();
       if (abaId === "aba-bilhetes") carregarBilhetes();
-      if (abaId === "aba-config") { carregarConfig(); carregarConta(); }
+      if (abaId === "aba-config") { carregarConfig(); carregarConta(); carregarWhatsapp(); }
     }
 
     // Confere antes se há o que imprimir, para não abrir uma aba vazia ou com erro.
@@ -1770,6 +1882,120 @@ function gerarHtmlDashboard(): string {
         iniciarAcompanhamentoLogin();
       } catch (e) {
         toast("Erro ao iniciar login do Power BI: " + e.message, 8000);
+      }
+    }
+
+    // ---------- WhatsApp (.env) ----------
+    const CAMPOS_WA = { phoneNumberId: "waPhoneNumberId", wabaId: "waWabaId", token: "waToken", appSecret: "waAppSecret", verifyToken: "waVerifyToken" };
+
+    function mostrarEstadoWa(campos) {
+      for (const [campo, id] of Object.entries(CAMPOS_WA)) {
+        const info = campos[campo];
+        if (!info) continue;
+        const chip = document.getElementById("waChip-" + campo);
+        chip.innerText = info.preenchido ? "preenchido" : "vazio";
+        chip.className = "wa-chip" + (info.preenchido ? " ok" : "");
+        const input = document.getElementById(id);
+        if (info.valor !== undefined) input.value = info.valor;
+        else {
+          input.value = "";
+          input.placeholder = info.preenchido ? "•••••••• (salvo; deixe em branco para manter)" : input.dataset.placeholderOriginal || input.placeholder;
+        }
+      }
+    }
+
+    async function carregarWhatsapp() {
+      for (const id of Object.values(CAMPOS_WA)) {
+        const el = document.getElementById(id);
+        if (!el.dataset.placeholderOriginal) el.dataset.placeholderOriginal = el.placeholder;
+      }
+      try {
+        const res = await fetch("/api/configuracoes/whatsapp", { headers: { "X-CostaPresenca": "painel" } });
+        if (!res.ok) return;
+        const r = await res.json();
+        mostrarEstadoWa(r.campos);
+        mostrarNgrok(r.ngrok);
+      } catch (e) {}
+    }
+
+    async function mostrarCampoWa(campo, botao) {
+      const el = document.getElementById(CAMPOS_WA[campo]);
+      if (el.type === "text") { el.type = "password"; botao.innerText = "👁️"; return; }
+      const salvo = document.getElementById("waChip-" + campo).classList.contains("ok");
+      if (!el.value && salvo) {
+        try {
+          const res = await fetch("/api/configuracoes/whatsapp/revelar", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CostaPresenca": "painel" },
+            body: JSON.stringify({ campo: campo })
+          });
+          const r = await res.json();
+          if (!res.ok) { toast(r.erro || "Não foi possível mostrar o valor."); return; }
+          el.value = r.valor;
+        } catch (e) { toast("Não foi possível mostrar o valor."); return; }
+      }
+      el.type = "text";
+      botao.innerText = "🙈";
+    }
+
+    function mostrarNgrok(n) {
+      const caixa = document.getElementById("waNgrok");
+      if (!n) return;
+      caixa.className = "wa-ngrok" + (n.url ? " ok" : "");
+      if (n.url) {
+        caixa.innerHTML = "✓ ngrok ligado. Endereço do webhook para colar na Meta (Callback URL):<br><code></code> " +
+          "<button class='btn btn-outline' type='button' style='padding: 2px 8px; font-size: 12px; margin-left: 4px;'>📋 Copiar</button>";
+        const endereco = n.url + "/webhook";
+        caixa.querySelector("code").innerText = endereco;
+        caixa.querySelector("button").onclick = () => navigator.clipboard.writeText(endereco).then(() => toast("Endereço copiado."));
+      } else if (n.ligado) {
+        caixa.innerText = "! O ngrok está rodando, mas sem túnel para o bot. Feche-o e abra o painel de novo.";
+      } else if (n.instalado) {
+        caixa.innerText = "! O ngrok está instalado, mas desligado. Ele liga junto com o painel (CostaPresenca.bat ou, na VM, o serviço costapresenca-ngrok).";
+      } else {
+        caixa.innerText = "! ngrok não encontrado neste computador: sem ele as mensagens dos pais não chegam ao bot. Veja o guia de instalação.";
+      }
+    }
+
+    function gerarVerifyToken() {
+      const bytes = new Uint8Array(18);
+      crypto.getRandomValues(bytes);
+      const texto = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      const el = document.getElementById("waVerifyToken");
+      el.value = texto;
+      el.type = "text";
+      document.getElementById("waGeradoTexto").innerText = texto;
+      document.getElementById("waGerado").style.display = "block";
+    }
+
+    async function salvarWhatsapp() {
+      const erro = document.getElementById("waErro");
+      const mostrar = msg => { erro.innerText = msg || ""; erro.style.display = msg ? "block" : "none"; };
+      mostrar("");
+      const dados = {};
+      for (const [campo, id] of Object.entries(CAMPOS_WA)) dados[campo] = document.getElementById(id).value.trim();
+      // IDs aparecem preenchidos: apagar o texto de um deles quer dizer esvaziar.
+      dados.apagar = ["phoneNumberId", "wabaId"].filter(c => !dados[c] && document.getElementById("waChip-" + c).classList.contains("ok"));
+      const btn = document.getElementById("btnSalvarWa");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/configuracoes/whatsapp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CostaPresenca": "painel" },
+          body: JSON.stringify(dados)
+        });
+        const r = await res.json();
+        if (!res.ok) { mostrar(r.erro); return; }
+        for (const id of ["waToken", "waAppSecret", "waVerifyToken"]) document.getElementById(id).type = "password";
+        document.querySelectorAll(".wa-linha button[title]").forEach(b => { b.innerText = "👁️"; });
+        document.getElementById("waGerado").style.display = "none";
+        mostrarEstadoWa(r.campos);
+        toast(r.alterados.length ? "WhatsApp salvo: " + r.alterados.join(", ") + ". Reinicie o bot." : "Nada mudou.", 7000);
+        carregarConfig();
+      } catch (e) {
+        mostrar("Não foi possível salvar: " + e.message);
+      } finally {
+        btn.disabled = false;
       }
     }
 

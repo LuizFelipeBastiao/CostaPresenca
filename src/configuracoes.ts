@@ -418,3 +418,207 @@ export function salvarConfiguracoes(raiz: string, entrada: unknown): { alterados
   if (mudouNotif) gravar(c.notificacoes, novoNotif);
   return { alterados };
 }
+
+// ---------------------------------------------------------------- WhatsApp (.env)
+//
+// Os dados da API do WhatsApp ficam no .env (fora do Git). O painel grava esses campos,
+// mas os segredos nunca voltam para o navegador: só "preenchido" ou "vazio". Campo
+// deixado em branco no formulário mantém o valor atual.
+
+export const CAMPOS_WHATSAPP = ["phoneNumberId", "wabaId", "token", "appSecret", "verifyToken"] as const;
+export type CampoWhatsapp = (typeof CAMPOS_WHATSAPP)[number];
+
+interface DefinicaoCampo {
+  rotulo: string;
+  /** Segredo: o valor nunca é devolvido. IDs não são segredo e aparecem no painel. */
+  segredo: boolean;
+  formato: RegExp;
+  dica: string;
+}
+
+const DEFINICOES_WHATSAPP: Record<CampoWhatsapp, DefinicaoCampo> = {
+  phoneNumberId: {
+    rotulo: "Phone Number ID",
+    segredo: false,
+    formato: /^\d{6,30}$/,
+    dica: "use só os números do “Phone number ID” (WhatsApp → API Setup)."
+  },
+  wabaId: {
+    rotulo: "WhatsApp Business Account ID",
+    segredo: false,
+    formato: /^\d{6,30}$/,
+    dica: "use só os números do “WhatsApp Business Account ID” (WhatsApp → API Setup)."
+  },
+  token: {
+    rotulo: "Token de acesso",
+    segredo: true,
+    formato: /^[A-Za-z0-9_\-.|]{20,2000}$/,
+    dica: "cole o token inteiro, sem espaços nem aspas."
+  },
+  appSecret: {
+    rotulo: "App Secret",
+    segredo: true,
+    formato: /^[A-Za-z0-9]{16,128}$/,
+    dica: "cole a chave secreta do app (App settings → Basic → App secret), só letras e números."
+  },
+  verifyToken: {
+    rotulo: "Verify token",
+    segredo: true,
+    formato: /^[A-Za-z0-9_\-.~]{8,200}$/,
+    dica: "use de 8 a 200 letras, números, “-”, “_”, “.” ou “~” (sem espaços)."
+  }
+};
+
+/** Nome da variável do .env de cada campo, seguindo config/notificacoes.json. */
+function variaveisWhatsapp(notif: Obj): Record<CampoWhatsapp, string> {
+  const n = notificacoesConfigSchema.safeParse(notif);
+  return {
+    phoneNumberId: n.success ? n.data.whatsappCloud.phoneNumberIdEnv : "WHATSAPP_PHONE_NUMBER_ID",
+    wabaId: "WHATSAPP_WABA_ID",
+    token: n.success ? n.data.whatsappCloud.tokenEnv : "WHATSAPP_TOKEN",
+    appSecret: n.success ? n.data.cadastro.appSecretEnv : "WHATSAPP_APP_SECRET",
+    verifyToken: n.success ? n.data.cadastro.verifyTokenEnv : "WHATSAPP_VERIFY_TOKEN"
+  };
+}
+
+const LINHA_ENV = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
+
+/** Lê o .env como texto (sem executar nada); valores entre aspas perdem as aspas. */
+export function lerArquivoEnv(arquivo: string): Map<string, string> {
+  const valores = new Map<string, string>();
+  if (!fs.existsSync(arquivo)) return valores;
+  for (const linha of fs.readFileSync(arquivo, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const m = LINHA_ENV.exec(linha);
+    if (m) valores.set(m[1]!, m[2]!.replace(/^(['"])(.*)\1$/, "$2"));
+  }
+  return valores;
+}
+
+/**
+ * Troca (ou acrescenta) variáveis no texto do .env, preservando comentários, a ordem
+ * e as outras linhas. Valor vazio deixa "NOME=" (variável vazia).
+ */
+export function atualizarTextoEnv(texto: string, mudancas: Record<string, string>): string {
+  const quebra = texto.includes("\r\n") ? "\r\n" : "\n";
+  const linhas = texto.length ? texto.replace(/^\uFEFF/, "").split(/\r?\n/) : [];
+  if (linhas.length && linhas[linhas.length - 1] === "") linhas.pop();
+  const feitas = new Set<string>();
+  const saida: string[] = [];
+  for (const linha of linhas) {
+    const nome = LINHA_ENV.exec(linha)?.[1];
+    if (nome && nome in mudancas) {
+      if (feitas.has(nome)) continue; // linha repetida: fica só a primeira
+      saida.push(`${nome}=${mudancas[nome]}`);
+      feitas.add(nome);
+    } else {
+      saida.push(linha);
+    }
+  }
+  for (const [nome, valor] of Object.entries(mudancas)) if (!feitas.has(nome)) saida.push(`${nome}=${valor}`);
+  return saida.join(quebra) + quebra;
+}
+
+export interface EstadoCampoWhatsapp {
+  variavel: string;
+  preenchido: boolean;
+  /** Só para os IDs (não são segredo). */
+  valor?: string;
+}
+
+export function lerWhatsapp(raiz: string): Record<CampoWhatsapp, EstadoCampoWhatsapp> {
+  const c = caminhos(raiz);
+  const variaveis = variaveisWhatsapp(lerJson(c.notificacoes, c.notificacoesModelo));
+  const env = lerArquivoEnv(c.env);
+  const estado = {} as Record<CampoWhatsapp, EstadoCampoWhatsapp>;
+  for (const campo of CAMPOS_WHATSAPP) {
+    const variavel = variaveis[campo];
+    const valor = (env.get(variavel) ?? process.env[variavel] ?? "").trim();
+    estado[campo] = DEFINICOES_WHATSAPP[campo].segredo
+      ? { variavel, preenchido: Boolean(valor) }
+      : { variavel, preenchido: Boolean(valor), valor };
+  }
+  return estado;
+}
+
+/**
+ * Grava no .env os campos do WhatsApp que vieram preenchidos (em branco = mantém).
+ * `apagar` lista campos a esvaziar. Valida o formato de cada um antes de gravar
+ * qualquer coisa. Devolve os rótulos dos campos que mudaram (nunca os valores).
+ */
+export function salvarWhatsapp(raiz: string, entrada: unknown): { alterados: string[] } {
+  const e = objeto(entrada, "WhatsApp");
+  const c = caminhos(raiz);
+  const variaveis = variaveisWhatsapp(lerJson(c.notificacoes, c.notificacoesModelo));
+  const atuais = lerArquivoEnv(c.env);
+
+  const apagar = e.apagar === undefined ? [] : e.apagar;
+  if (!Array.isArray(apagar) || !apagar.every((x) => (CAMPOS_WHATSAPP as readonly string[]).includes(x))) {
+    throw new ErroConfiguracao("WhatsApp: pedido inválido.");
+  }
+
+  const mudancas: Record<string, string> = {};
+  const alterados: string[] = [];
+  for (const campo of CAMPOS_WHATSAPP) {
+    const def = DEFINICOES_WHATSAPP[campo];
+    const variavel = variaveis[campo];
+    let novo: string | null = null;
+    if ((apagar as string[]).includes(campo)) {
+      novo = "";
+    } else if (e[campo] !== undefined && e[campo] !== "") {
+      if (typeof e[campo] !== "string") throw new ErroConfiguracao(`${def.rotulo}: valor inválido.`);
+      const s = e[campo].trim();
+      if (!def.formato.test(s)) throw new ErroConfiguracao(`${def.rotulo}: ${def.dica}`);
+      novo = s;
+    }
+    if (novo === null || novo === (atuais.get(variavel) ?? "")) continue;
+    mudancas[variavel] = novo;
+    alterados.push(def.rotulo);
+  }
+  if (alterados.length === 0) return { alterados };
+
+  const texto = fs.existsSync(c.env) ? fs.readFileSync(c.env, "utf8") : "";
+  const tmp = `${c.env}.tmp`;
+  fs.writeFileSync(tmp, atualizarTextoEnv(texto, mudancas), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmp, c.env);
+  // O painel relê o .env a cada pedido, mas uma variável esvaziada ficaria no processo.
+  for (const [nome, valor] of Object.entries(mudancas)) process.env[nome] = valor;
+  return { alterados };
+}
+
+/**
+ * Valor salvo de um campo do WhatsApp, para o 👁️ do painel. Só é chamado pela rota
+ * restrita ao próprio computador (quem está nele já consegue abrir o .env).
+ */
+export function revelarWhatsapp(raiz: string, campo: unknown): string {
+  if (typeof campo !== "string" || !(CAMPOS_WHATSAPP as readonly string[]).includes(campo)) {
+    throw new ErroConfiguracao("WhatsApp: campo inválido.");
+  }
+  const c = caminhos(raiz);
+  const variavel = variaveisWhatsapp(lerJson(c.notificacoes, c.notificacoesModelo))[campo as CampoWhatsapp];
+  return (lerArquivoEnv(c.env).get(variavel) ?? process.env[variavel] ?? "").trim();
+}
+
+export interface EstadoNgrok {
+  instalado: boolean;
+  ligado: boolean;
+  /** Endereço público do túnel que aponta para a porta do bot, se houver. */
+  url?: string;
+}
+
+/** Pergunta ao ngrok local (API em 127.0.0.1:4040) qual endereço público ele abriu para o bot. */
+export async function consultarNgrok(raiz: string): Promise<EstadoNgrok> {
+  const instalado = ngrokDisponivel(raiz);
+  const c = caminhos(raiz);
+  const n = notificacoesConfigSchema.safeParse(lerJson(c.notificacoes, c.notificacoesModelo));
+  const portaBot = n.success ? n.data.cadastro.porta : 3001;
+  try {
+    const res = await fetch("http://127.0.0.1:4040/api/tunnels", { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return { instalado, ligado: false };
+    const dados = (await res.json()) as { tunnels?: { public_url?: string; config?: { addr?: string } }[] };
+    const tuneis = (dados.tunnels ?? []).filter((t) => typeof t.public_url === "string" && t.public_url.startsWith("https://"));
+    const doBot = tuneis.find((t) => new RegExp(`:${portaBot}$`).test(String(t.config?.addr ?? ""))) ?? tuneis[0];
+    return doBot?.public_url ? { instalado: true, ligado: true, url: doBot.public_url } : { instalado: true, ligado: true };
+  } catch {
+    return { instalado, ligado: false };
+  }
+}
